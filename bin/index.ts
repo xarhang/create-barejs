@@ -4,9 +4,9 @@ import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline/promises";
 
-type RuntimeTarget = "bun" | "node" | "node-uws" | "deno";
+type RuntimeTarget = "bun" | "node" | "node-uws" | "deno" | "edge";
 
-const VALID_RUNTIMES: readonly RuntimeTarget[] = ["bun", "node", "node-uws", "deno"];
+const VALID_RUNTIMES: readonly RuntimeTarget[] = ["bun", "node", "node-uws", "deno", "edge"];
 
 async function resolveLatestVersion(pkg: string, fallback = "latest"): Promise<string> {
   try {
@@ -37,11 +37,12 @@ Usage:
   bun create barejs <project-name> [options]
 
 Options:
-  -r, --runtime <target>   Target runtime: bun (default) | node | node-uws | deno
+  -r, --runtime <target>   Target runtime: bun (default) | node | node-uws | deno | edge
   --bun                    Shortcut for --runtime bun
   --node                   Shortcut for --runtime node
   --node-uws, --uws        Shortcut for --runtime node-uws (Node.js + uWebSockets.js)
   --deno                   Shortcut for --runtime deno
+  --edge                   Shortcut for --runtime edge (Cloudflare Workers / Edge, 50KB zero-Node)
   --no-install             Skip automatic dependency installation
   -h, --help               Show this help message
 `);
@@ -74,6 +75,8 @@ function parseArgs(argv: string[]): {
       runtime = "node-uws";
     } else if (arg === "--deno") {
       runtime = "deno";
+    } else if (arg === "--edge") {
+      runtime = "edge";
     } else if (arg === "-r" || arg === "--runtime") {
       const val = argv[++i]?.trim().toLowerCase() as RuntimeTarget | undefined;
       if (!val || !VALID_RUNTIMES.includes(val)) {
@@ -111,14 +114,16 @@ async function promptRuntime(): Promise<RuntimeTarget> {
   console.log("  2) Node.js (barejs/node — Node >= 20 native HTTP & RFC 6455 WS)");
   console.log("  3) Node.js + uWebSockets.js (barejs/node with Tier 1 uWS fast-path)");
   console.log("  4) Deno (Deno.serve + native Deno.upgradeWebSocket)");
+  console.log("  5) Edge / Cloudflare Workers (barejs/edge — 50KB zero-Node bundle + Wrangler)");
 
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
-    const answer = (await rl.question("Runtime [1-4, default: 1]: ")).trim().toLowerCase();
+    const answer = (await rl.question("Runtime [1-5, default: 1]: ")).trim().toLowerCase();
     if (answer === "" || answer === "1" || answer === "bun") return "bun";
     if (answer === "2" || answer === "node") return "node";
     if (answer === "3" || answer === "node-uws" || answer === "uws") return "node-uws";
     if (answer === "4" || answer === "deno") return "deno";
+    if (answer === "5" || answer === "edge" || answer === "cloudflare" || answer === "workers") return "edge";
     console.log(`ℹ️  Unrecognized selection "${answer}", defaulting to Bun.`);
     return "bun";
   } finally {
@@ -127,6 +132,44 @@ async function promptRuntime(): Promise<RuntimeTarget> {
 }
 
 function buildStarterCode(pkgName: string, runtime: RuntimeTarget): string {
+  if (runtime === "edge") {
+    return `import { BareJS, cors, securityHeaders, tracing, healthcheck } from "barejs/edge";
+
+const app = new BareJS();
+
+// Edge-native middleware: CORS, security headers, W3C tracing, and health probes
+app.use(cors());
+app.use(securityHeaders());
+app.use(tracing());
+healthcheck({ path: "/health", readyPath: "/ready", version: "1.0.0" }).install(app);
+
+// Basic GET route
+app.get("/", () => ({
+  message: "Welcome to BareJS Edge!",
+  runtime: "edge",
+  bundle: "barejs/edge (50KB zero-Node)"
+}));
+
+// Route with URL parameter
+app.get("/user/:id", (ctx) => ({
+  id: ctx.params.id,
+  message: \`User ID is \${ctx.params.id}\`
+}));
+
+// POST route with JSON body parsing
+app.post("/submit", async (ctx) => {
+  const data = await ctx.jsonBody();
+  ctx.status(201);
+  return {
+    received: true,
+    data
+  };
+});
+
+export default app;
+`;
+  }
+
   const isNode = runtime === "node" || runtime === "node-uws";
   const isUws = runtime === "node-uws";
   const isDeno = runtime === "deno";
@@ -228,12 +271,40 @@ ${listenBlock}
 `;
 }
 
+function buildWranglerToml(pkgName: string): string {
+  return `name = ${JSON.stringify(pkgName)}
+main = "index.ts"
+compatibility_date = "2026-01-01"
+`;
+}
+
 function buildPackageJson(
   pkgName: string,
   runtime: RuntimeTarget,
   bareVersion: string,
-  typeboxVersion: string
+  typeboxVersion: string,
+  edgeVersions?: { workersTypes: string; wrangler: string }
 ) {
+  if (runtime === "edge") {
+    return {
+      name: pkgName,
+      version: "1.0.0",
+      type: "module",
+      scripts: {
+        dev: "npx wrangler dev",
+        deploy: "npx wrangler deploy"
+      },
+      dependencies: {
+        "barejs": bareVersion
+      },
+      devDependencies: {
+        "@cloudflare/workers-types": edgeVersions?.workersTypes ?? "latest",
+        "wrangler": edgeVersions?.wrangler ?? "latest",
+        "typescript": "^5.7.0"
+      }
+    };
+  }
+
   if (runtime === "node" || runtime === "node-uws") {
     const dependencies: Record<string, string> = {
       "barejs": bareVersion,
@@ -296,6 +367,13 @@ function buildDenoJson(bareVersion: string, typeboxVersion: string) {
 
 function buildTsConfig(runtime: RuntimeTarget) {
   const isNode = runtime === "node" || runtime === "node-uws";
+  const types =
+    runtime === "edge"
+      ? ["@cloudflare/workers-types"]
+      : isNode
+      ? ["node"]
+      : ["bun-types"];
+
   return {
     compilerOptions: {
       lib: ["ESNext"],
@@ -313,7 +391,7 @@ function buildTsConfig(runtime: RuntimeTarget) {
       noFallthroughCasesInSwitch: true,
       noUncheckedIndexedAccess: true,
       noImplicitOverride: true,
-      types: isNode ? ["node"] : ["bun-types"]
+      types
     }
   };
 }
@@ -372,9 +450,11 @@ async function init() {
 
   const runtime: RuntimeTarget = parsed.runtime ?? (await promptRuntime());
 
-  const [bareVersion, typeboxVersion] = await Promise.all([
+  const [bareVersion, typeboxVersion, workersTypesVersion, wranglerVersion] = await Promise.all([
     resolveLatestVersion("barejs", "latest"),
-    resolveLatestVersion("@sinclair/typebox", "latest")
+    runtime === "edge" ? Promise.resolve("latest") : resolveLatestVersion("@sinclair/typebox", "latest"),
+    runtime === "edge" ? resolveLatestVersion("@cloudflare/workers-types", "latest") : Promise.resolve("latest"),
+    runtime === "edge" ? resolveLatestVersion("wrangler", "latest") : Promise.resolve("latest")
   ]);
 
   console.log(`\n🚀 Initializing BareJS (${bareVersion}) project "${projectName}" [runtime: ${runtime}]...`);
@@ -385,16 +465,22 @@ async function init() {
   // 3. Generate starter files
   const indexTs = buildStarterCode(pkgName, runtime);
   await writeFile(join(root, "index.ts"), indexTs, "utf8");
-  await writeFile(join(root, ".gitignore"), "node_modules/\ndist/\n.env\n", "utf8");
+  await writeFile(join(root, ".gitignore"), "node_modules/\ndist/\n.env\n.wrangler/\n", "utf8");
 
   if (runtime === "deno") {
     const denoJson = buildDenoJson(bareVersion, typeboxVersion);
     await writeFile(join(root, "deno.json"), JSON.stringify(denoJson, null, 2) + "\n", "utf8");
   } else {
-    const pkg = buildPackageJson(pkgName, runtime, bareVersion, typeboxVersion);
+    const pkg = buildPackageJson(pkgName, runtime, bareVersion, typeboxVersion, {
+      workersTypes: workersTypesVersion,
+      wrangler: wranglerVersion
+    });
     const tsConfig = buildTsConfig(runtime);
     await writeFile(join(root, "package.json"), JSON.stringify(pkg, null, 2) + "\n", "utf8");
     await writeFile(join(root, "tsconfig.json"), JSON.stringify(tsConfig, null, 2) + "\n", "utf8");
+    if (runtime === "edge") {
+      await writeFile(join(root, "wrangler.toml"), buildWranglerToml(pkgName), "utf8");
+    }
   }
 
   // 4. Install dependencies unless --no-install or Deno
@@ -414,7 +500,7 @@ async function init() {
   const runCmd =
     runtime === "deno"
       ? "deno task dev"
-      : runtime === "node" || runtime === "node-uws"
+      : runtime === "node" || runtime === "node-uws" || runtime === "edge"
       ? "npm run dev"
       : "bun dev";
 
@@ -424,8 +510,13 @@ async function init() {
     console.log(`  ${runtime === "bun" ? "bun install" : "npm install"}`);
   }
   console.log(`  ${runCmd}`);
-  console.log(`\n📘 OpenAPI UI:   http://localhost:3000/docs`);
-  console.log(`📄 OpenAPI JSON: http://localhost:3000/docs/json\n`);
+  if (runtime === "edge") {
+    console.log(`\n⚡ Edge Runtime: barejs/edge (50KB zero-Node bundle)`);
+    console.log(`🚀 Deploy:       npm run deploy\n`);
+  } else {
+    console.log(`\n📘 OpenAPI UI:   http://localhost:3000/docs`);
+    console.log(`📄 OpenAPI JSON: http://localhost:3000/docs/json\n`);
+  }
 }
 
 init().catch((err) => {

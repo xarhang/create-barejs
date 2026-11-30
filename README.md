@@ -1,6 +1,6 @@
 # create-barejs
 
-The official multi-runtime scaffolding tool for **[BareJS](https://github.com/xarhang/bareJS)** — an ultra-fast, zero-allocation JIT-compiled web framework for **Bun**, **Node.js** (native & **`uWebSockets.js`**), and **Deno**.
+The official multi-runtime scaffolding tool for **[BareJS](https://github.com/xarhang/bareJS)** — an ultra-fast, zero-allocation JIT-compiled web framework for **Bun**, **Node.js** (native & **`uWebSockets.js`**), **Deno**, and **Edge / Cloudflare Workers** (`barejs/edge`).
 
 [![NPM Version](https://img.shields.io/npm/v/create-barejs.svg)](https://www.npmjs.com/package/create-barejs)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -10,6 +10,7 @@ The official multi-runtime scaffolding tool for **[BareJS](https://github.com/xa
 BareJS isn't just another framework; it's a batteries-included web engine built to eliminate overhead at every layer of the HTTP lifecycle:
 
 * **O(1) JIT Route Compilation & Native Offloading**: Static routes compile to a top-level `switch` fast-path and dynamic routes use a radix jump-table (`:params`, `*` wildcards). On Bun, eligible routes offload to `Bun.serve({ routes })`; on Node.js, optional `uWebSockets.js` (`{ engine: "uws" }`) unlocks Tier 1 direct `uWS` routing.
+* **50KB Zero-Node Edge Bundle (`barejs/edge`)**: Drop-in `export default app` for **Cloudflare Workers**, Vercel Edge, and Deno Deploy with `cors()`, `securityHeaders()`, W3C `tracing()`, and `healthcheck()`.
 * **Bounded LIFO Context Pooling**: Eliminates Garbage Collection (GC) spikes by recycling `Context` objects through a lazy bounded LIFO pool (`0..65536`) with a dev-mode Use-After-Free Proxy guard.
 * **Unified Schema Validation & Secret Stripping**: First-class **TypeBox**, **Zod**, and **Native JSON Schema** validation (`params`, `query`, `headers`, `body`, `response`) with auto-coercion and automatic response secret stripping.
 * **Production Ready Out of the Box**: Pre-configured with structured JSON logging (`app.useLog({ format: "json" })`), `securityHeaders()`, `healthcheck()` (`/health`, `/ready`), and **OpenAPI 3.1 + Scalar UI** (`app.docs("/docs")`).
@@ -19,7 +20,7 @@ BareJS isn't just another framework; it's a batteries-included web engine built 
 Initialize a new project interactively or pass a target runtime flag:
 
 ```bash
-# Interactive (prompts for Bun, Node.js, Node.js + uWebSockets.js, or Deno)
+# Interactive (prompts for Bun, Node.js, Node.js + uWebSockets.js, Deno, or Edge / Cloudflare Workers)
 bun create barejs my-awesome-app
 
 # Or specify the target runtime directly:
@@ -27,17 +28,19 @@ bun create barejs my-bun-app --bun
 bun create barejs my-node-app --node
 bun create barejs my-uws-app --node-uws
 bun create barejs my-deno-app --deno
+bun create barejs my-edge-app --edge
 ```
 
 ### CLI Options
 
 | Flag | Description |
 | :--- | :--- |
-| `-r, --runtime <target>` | Target runtime: `bun` (default), `node`, `node-uws`, or `deno` |
+| `-r, --runtime <target>` | Target runtime: `bun` (default), `node`, `node-uws`, `deno`, or `edge` |
 | `--bun` | Shortcut for `--runtime bun` |
 | `--node` | Shortcut for `--runtime node` (`barejs/node` on Node.js >= 20) |
 | `--node-uws`, `--uws` | Shortcut for `--runtime node-uws` (`barejs/node` + `uWebSockets.js` Tier 1 fast-path) |
 | `--deno` | Shortcut for `--runtime deno` (`Deno.serve` + `deno.json`) |
+| `--edge` | Shortcut for `--runtime edge` (`barejs/edge` 50KB zero-Node bundle + Cloudflare Workers `wrangler.toml`) |
 | `--no-install` | Scaffold project files without running package installation |
 | `-h, --help` | Display CLI help message |
 
@@ -46,12 +49,11 @@ bun create barejs my-deno-app --deno
 Running `create-barejs` generates a production-ready starter project including:
 
 * **`index.ts`**:
-  * `app.useLog({ format: "json" })` for structured JSON request logging.
-  * `securityHeaders()` and `healthcheck({ path: "/health", readyPath: "/ready" })`.
-  * `app.docs("/docs")` serving **OpenAPI 3.1** JSON at `/docs/json` and interactive **Scalar API Reference** at `/docs`.
-  * Sample `GET /`, `GET /user/:id` (with TypeBox `Type.Integer()` auto-coercion), and `POST /submit` (with schema validation and response secret stripping).
-* **`package.json` / `deno.json`**: Automatically fetches the latest published `barejs` and `@sinclair/typebox` versions from the npm registry (e.g., `^0.2.1`, falling back to `"latest"` if offline), plus `uWebSockets.js` when `--node-uws` is selected.
-* **`tsconfig.json`**: Strict TypeScript setup tailored to the chosen runtime.
+  * **Bun / Node.js / Deno**: `app.useLog({ format: "json" })`, `securityHeaders()`, `healthcheck({ path: "/health", readyPath: "/ready" })`, `app.docs("/docs")` (**OpenAPI 3.1** + **Scalar UI**), and sample routes with TypeBox validation & response secret stripping.
+  * **Edge / Cloudflare Workers (`--edge`)**: Imports `{ BareJS, cors, securityHeaders, tracing, healthcheck } from "barejs/edge"` (50KB zero-Node bundle) with `export default app;`.
+* **`wrangler.toml`** (`--edge` only): Pre-configured Cloudflare Workers manifest (`name`, `main = "index.ts"`, `compatibility_date = "2026-01-01"`).
+* **`package.json` / `deno.json`**: Automatically fetches the latest published `barejs` version from the npm registry (e.g., `^0.2.7`, falling back to `"latest"` if offline), plus runtime-specific dependencies (`@sinclair/typebox`, `uWebSockets.js` for `--node-uws`, or `@cloudflare/workers-types` + `wrangler` for `--edge`).
+* **`tsconfig.json`**: Strict TypeScript setup tailored to the chosen runtime (`bun-types`, `node`, or `@cloudflare/workers-types`).
 
 ## Development
 
@@ -68,10 +70,14 @@ npm run dev
 
 # Deno
 deno task dev
+
+# Edge / Cloudflare Workers
+npm run dev       # runs npx wrangler dev
+npm run deploy    # deploys via npx wrangler deploy
 ```
 
 Then open:
-* **API**: `http://localhost:3000`
+* **API**: `http://localhost:3000` (or Wrangler's local dev URL for `--edge`)
 * **Interactive OpenAPI Docs (Scalar)**: `http://localhost:3000/docs`
 * **OpenAPI 3.1 Spec**: `http://localhost:3000/docs/json`
 

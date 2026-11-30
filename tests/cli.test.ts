@@ -40,6 +40,7 @@ describe("create-barejs CLI", () => {
     expect(res.stdout).toContain("create-barejs");
     expect(res.stdout).toContain("--runtime");
     expect(res.stdout).toContain("--node-uws");
+    expect(res.stdout).toContain("--edge");
   });
 
   test("rejects missing project name or path traversal", async () => {
@@ -98,6 +99,46 @@ describe("create-barejs CLI", () => {
 
     const code = await readFile(join(cwd, "my-deno-app/index.ts"), "utf8");
     expect(code).toContain("Deno.serve({ port: 3000 }");
+  });
+
+  test("scaffolds Edge / Cloudflare Workers template with --edge and --runtime edge", async () => {
+    const cwd = await makeTempDir();
+
+    const res = await runCli(["my-edge-app", "--edge", "--no-install"], cwd);
+    expect(res.code).toBe(0);
+
+    const pkg = JSON.parse(await readFile(join(cwd, "my-edge-app/package.json"), "utf8"));
+    expect(pkg.name).toBe("my-edge-app");
+    expect(pkg.scripts.dev).toBe("npx wrangler dev");
+    expect(pkg.scripts.deploy).toBe("npx wrangler deploy");
+    expect(pkg.dependencies.barejs).toMatch(/^(\^0\.\d+\.\d+|latest)$/);
+    expect(pkg.devDependencies["@cloudflare/workers-types"]).toBeDefined();
+    expect(pkg.devDependencies.wrangler).toBeDefined();
+
+    const code = await readFile(join(cwd, "my-edge-app/index.ts"), "utf8");
+    expect(code).toContain('import { BareJS, cors, securityHeaders, tracing, healthcheck } from "barejs/edge"');
+    expect(code).toContain("app.use(cors())");
+    expect(code).toContain("app.use(securityHeaders())");
+    expect(code).toContain("app.use(tracing())");
+    expect(code).toContain('healthcheck({ path: "/health", readyPath: "/ready", version: "1.0.0" }).install(app)');
+    expect(code).toContain("export default app;");
+
+    const wranglerToml = await readFile(join(cwd, "my-edge-app/wrangler.toml"), "utf8");
+    expect(wranglerToml).toContain('name = "my-edge-app"');
+    expect(wranglerToml).toContain('main = "index.ts"');
+    expect(wranglerToml).toContain('compatibility_date = "2026-01-01"');
+
+    const tsConfig = JSON.parse(await readFile(join(cwd, "my-edge-app/tsconfig.json"), "utf8"));
+    expect(tsConfig.compilerOptions.types).toEqual(["@cloudflare/workers-types"]);
+
+    const gitignore = await readFile(join(cwd, "my-edge-app/.gitignore"), "utf8");
+    expect(gitignore).toContain(".wrangler/");
+
+    // Also verify --runtime edge flag works identically
+    const resFlag = await runCli(["my-edge-flag-app", "--runtime", "edge", "--no-install"], cwd);
+    expect(resFlag.code).toBe(0);
+    const wranglerFlag = await readFile(join(cwd, "my-edge-flag-app/wrangler.toml"), "utf8");
+    expect(wranglerFlag).toContain('name = "my-edge-flag-app"');
   });
 
   test("E2E: installs dependencies and serves routes + OpenAPI 3.1 + secret stripping", async () => {

@@ -1,7 +1,7 @@
 {
   "name": "create-barejs",
-  "version": "1.1.0",
-  "description": "Official multi-runtime starter kit for the BareJS framework (Bun, Node.js + uWebSockets.js, Deno) with JSON logging & OpenAPI 3.1",
+  "version": "1.2.0",
+  "description": "Official multi-runtime starter kit for the BareJS framework (Bun, Node.js + uWebSockets.js, Deno, Edge / Cloudflare Workers) with JSON logging & OpenAPI 3.1",
   "type": "module",
   "main": "./bin/index.ts",
   "bin": {
@@ -16,6 +16,8 @@
     "bun",
     "nodejs",
     "deno",
+    "edge",
+    "cloudflare-workers",
     "uwebsockets",
     "openapi",
     "typebox",
