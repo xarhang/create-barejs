@@ -4,9 +4,43 @@ import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline/promises";
 
-type RuntimeTarget = "bun" | "node" | "node-uws" | "deno" | "edge";
+type RuntimeTarget =
+  | "bun"
+  | "node"
+  | "node-uws"
+  | "deno"
+  | "edge"
+  | "aws-lambda"
+  | "cloudflare-pages"
+  | "netlify";
 
-const VALID_RUNTIMES: readonly RuntimeTarget[] = ["bun", "node", "node-uws", "deno", "edge"];
+type ValidatorTarget = "typebox" | "zod" | "native";
+
+const VALID_RUNTIMES: readonly RuntimeTarget[] = [
+  "bun",
+  "node",
+  "node-uws",
+  "deno",
+  "edge",
+  "aws-lambda",
+  "cloudflare-pages",
+  "netlify"
+];
+
+const VALID_VALIDATORS: readonly ValidatorTarget[] = ["typebox", "zod", "native"];
+
+const EDGE_RUNTIMES = new Set<RuntimeTarget>(["edge", "cloudflare-pages", "netlify"]);
+
+interface CliOptions {
+  projectName?: string;
+  runtime?: RuntimeTarget;
+  validator: ValidatorTarget;
+  devtools: boolean;
+  mcp: boolean;
+  metrics: boolean;
+  noInstall: boolean;
+  help: boolean;
+}
 
 async function resolveLatestVersion(pkg: string, fallback = "latest"): Promise<string> {
   try {
@@ -31,31 +65,47 @@ async function resolveLatestVersion(pkg: string, fallback = "latest"): Promise<s
 
 function printHelp() {
   console.log(`
-🚀 create-barejs — Official Multi-Runtime Starter for BareJS
+🚀 create-barejs — Official Multi-Runtime & Serverless Starter for BareJS
 
 Usage:
   bun create barejs <project-name> [options]
 
-Options:
-  -r, --runtime <target>   Target runtime: bun (default) | node | node-uws | deno | edge
-  --bun                    Shortcut for --runtime bun
-  --node                   Shortcut for --runtime node
-  --node-uws, --uws        Shortcut for --runtime node-uws (Node.js + uWebSockets.js)
-  --deno                   Shortcut for --runtime deno
-  --edge                   Shortcut for --runtime edge (Cloudflare Workers / Edge, 20 KB gz zero-Node)
-  --no-install             Skip automatic dependency installation
-  -h, --help               Show this help message
+Runtime Targets (8):
+  -r, --runtime <target>      bun (default) | node | node-uws | deno | edge |
+                              aws-lambda | cloudflare-pages | netlify
+  --bun                       Shortcut for --runtime bun
+  --node                      Shortcut for --runtime node (Node.js >= 20)
+  --node-uws, --uws           Shortcut for --runtime node-uws (Node.js + uWebSockets.js)
+  --deno                      Shortcut for --runtime deno (Deno 2)
+  --edge                      Shortcut for --runtime edge (Cloudflare Workers, 20 KB gz)
+  --aws-lambda, --lambda      Shortcut for --runtime aws-lambda (barejs/aws-lambda + esbuild)
+  --cloudflare-pages, --cf-pages  Shortcut for --runtime cloudflare-pages (functions/[[path]].ts)
+  --netlify                   Shortcut for --runtime netlify (netlify/functions/api.ts)
+
+Validator Options:
+  -v, --validator <engine>    typebox (default) | zod | native
+  --typebox                   Use TypeBox (@sinclair/typebox) [default]
+  --zod                       Use Zod (zod)
+  --native                    Use BareJS built-in zero-dep JSON Schema (native)
+
+Production Kit Subpaths (BareJS server & Lambda targets):
+  --devtools                  Mount barejs/devtools live inspector UI at /__bare
+  --mcp                       Mount barejs/mcp Streamable HTTP MCP server at /mcp
+  --metrics                   Mount barejs/metrics Prometheus endpoint at /metrics
+
+General Options:
+  --no-install                Skip automatic dependency installation
+  -h, --help                  Show this help message
 `);
 }
 
-function parseArgs(argv: string[]): {
-  projectName?: string;
-  runtime?: RuntimeTarget;
-  noInstall: boolean;
-  help: boolean;
-} {
+function parseArgs(argv: string[]): CliOptions {
   let projectName: string | undefined;
   let runtime: RuntimeTarget | undefined;
+  let validator: ValidatorTarget = "typebox";
+  let devtools = false;
+  let mcp = false;
+  let metrics = false;
   let noInstall = false;
   let help = false;
 
@@ -77,6 +127,24 @@ function parseArgs(argv: string[]): {
       runtime = "deno";
     } else if (arg === "--edge") {
       runtime = "edge";
+    } else if (arg === "--aws-lambda" || arg === "--lambda") {
+      runtime = "aws-lambda";
+    } else if (arg === "--cloudflare-pages" || arg === "--cf-pages") {
+      runtime = "cloudflare-pages";
+    } else if (arg === "--netlify") {
+      runtime = "netlify";
+    } else if (arg === "--typebox") {
+      validator = "typebox";
+    } else if (arg === "--zod") {
+      validator = "zod";
+    } else if (arg === "--native") {
+      validator = "native";
+    } else if (arg === "--devtools") {
+      devtools = true;
+    } else if (arg === "--mcp") {
+      mcp = true;
+    } else if (arg === "--metrics") {
+      metrics = true;
     } else if (arg === "-r" || arg === "--runtime") {
       const val = argv[++i]?.trim().toLowerCase() as RuntimeTarget | undefined;
       if (!val || !VALID_RUNTIMES.includes(val)) {
@@ -91,6 +159,20 @@ function parseArgs(argv: string[]): {
         process.exit(1);
       }
       runtime = val;
+    } else if (arg === "-v" || arg === "--validator") {
+      const val = argv[++i]?.trim().toLowerCase() as ValidatorTarget | undefined;
+      if (!val || !VALID_VALIDATORS.includes(val)) {
+        console.error(`❌ Error: Invalid validator "${val ?? ""}". Expected one of: ${VALID_VALIDATORS.join(", ")}`);
+        process.exit(1);
+      }
+      validator = val;
+    } else if (arg.startsWith("--validator=")) {
+      const val = arg.slice("--validator=".length).trim().toLowerCase() as ValidatorTarget;
+      if (!VALID_VALIDATORS.includes(val)) {
+        console.error(`❌ Error: Invalid validator "${val}". Expected one of: ${VALID_VALIDATORS.join(", ")}`);
+        process.exit(1);
+      }
+      validator = val;
     } else if (!arg.startsWith("-")) {
       if (!projectName) {
         projectName = arg;
@@ -101,7 +183,7 @@ function parseArgs(argv: string[]): {
     }
   }
 
-  return { projectName, runtime, noInstall, help };
+  return { projectName, runtime, validator, devtools, mcp, metrics, noInstall, help };
 }
 
 async function promptRuntime(): Promise<RuntimeTarget> {
@@ -109,21 +191,27 @@ async function promptRuntime(): Promise<RuntimeTarget> {
     return "bun";
   }
 
-  console.log("\nSelect a target runtime:");
+  console.log("\nSelect a target runtime / platform:");
   console.log("  1) Bun (Native Bun.serve + JIT route offloading) [default]");
   console.log("  2) Node.js (barejs/node — Node >= 20 native HTTP & RFC 6455 WS)");
   console.log("  3) Node.js + uWebSockets.js (barejs/node with Tier 1 uWS fast-path)");
   console.log("  4) Deno (Deno.serve + native Deno.upgradeWebSocket)");
-  console.log("  5) Edge / Cloudflare Workers (barejs/edge — 20 KB gz zero-Node bundle + Wrangler)");
+  console.log("  5) Edge / Cloudflare Workers (barejs/edge — 20 KB gz zero-Node + Wrangler)");
+  console.log("  6) AWS Lambda (barejs/aws-lambda + esbuild bundle)");
+  console.log("  7) Cloudflare Pages Functions (barejs/cloudflare-pages + functions/[[path]].ts)");
+  console.log("  8) Netlify Functions v2 (barejs/netlify + netlify/functions/api.ts)");
 
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
-    const answer = (await rl.question("Runtime [1-5, default: 1]: ")).trim().toLowerCase();
+    const answer = (await rl.question("Target [1-8, default: 1]: ")).trim().toLowerCase();
     if (answer === "" || answer === "1" || answer === "bun") return "bun";
     if (answer === "2" || answer === "node") return "node";
     if (answer === "3" || answer === "node-uws" || answer === "uws") return "node-uws";
     if (answer === "4" || answer === "deno") return "deno";
     if (answer === "5" || answer === "edge" || answer === "cloudflare" || answer === "workers") return "edge";
+    if (answer === "6" || answer === "aws-lambda" || answer === "lambda") return "aws-lambda";
+    if (answer === "7" || answer === "cloudflare-pages" || answer === "cf-pages" || answer === "pages") return "cloudflare-pages";
+    if (answer === "8" || answer === "netlify") return "netlify";
     console.log(`ℹ️  Unrecognized selection "${answer}", defaulting to Bun.`);
     return "bun";
   } finally {
@@ -131,184 +219,571 @@ async function promptRuntime(): Promise<RuntimeTarget> {
   }
 }
 
-function buildStarterCode(pkgName: string, runtime: RuntimeTarget): string {
-  if (runtime === "edge") {
-    return `import { BareJS, cors, securityHeaders, tracing, healthcheck } from "barejs/edge";
+function buildEdgeStarterCode(runtime: "edge" | "cloudflare-pages" | "netlify"): string {
+  const adapterImport =
+    runtime === "cloudflare-pages"
+      ? `import { handle } from "barejs/cloudflare-pages";\n`
+      : runtime === "netlify"
+      ? `import { handle } from "barejs/netlify";\n`
+      : "";
 
-const app = new BareJS();
+  const exportBlock =
+    runtime === "cloudflare-pages"
+      ? `export type App = typeof app;\nexport const onRequest = handle(app);\n`
+      : runtime === "netlify"
+      ? `export type App = typeof app;\nexport default handle(app);\nexport const config = { path: "/*" };\n`
+      : `export type App = typeof app;\nexport default app;\n`;
 
-// Edge-native middleware: CORS, security headers, W3C tracing, and health probes
-app.use(cors());
-app.use(securityHeaders());
-app.use(tracing());
-app.use(healthcheck({ path: "/health", readyPath: "/ready", version: "1.0.0" }));
+  return `import { BareJS, cors, securityHeaders, tracing, healthcheck } from "barejs/edge";
+import { cache } from "barejs/cache";
+import { etag } from "barejs/etag";
+${adapterImport}
+export interface Env {
+  APP_ENV?: string;
+}
 
-// Basic GET route
-app.get("/", () => ({
-  message: "Welcome to BareJS Edge!",
-  runtime: "edge",
-  bundle: "barejs/edge (20 KB gz zero-Node)"
-}));
-
-// Route with URL parameter
-app.get("/user/:id", (ctx) => ({
-  id: ctx.params.id,
-  message: \`User ID is \${ctx.params.id}\`
-}));
-
-// POST route with JSON body parsing
-app.post("/submit", async (ctx) => {
-  const data = await ctx.jsonBody();
-  ctx.status(201);
-  return {
-    received: true,
-    data
-  };
-});
-
-export default app;
-`;
-  }
-
-  const isNode = runtime === "node" || runtime === "node-uws";
-  const isUws = runtime === "node-uws";
-  const isDeno = runtime === "deno";
-
-  const importPkg = isNode ? "barejs/node" : "barejs";
-  const runtimeLabel = isUws ? "node-uws" : runtime;
-
-  const listenBlock = isDeno
-    ? `Deno.serve({ port: 3000 }, (req, info) => app.fetch(req, info.remoteAddr.hostname));
-console.log("🔥 BareJS (Deno) running on http://localhost:3000 (Docs: http://localhost:3000/docs)");`
-    : isUws
-    ? `app.listen(3000, "0.0.0.0", false, { engine: "uws" });
-console.log("🔥 BareJS (Node.js + uWebSockets.js) running on http://localhost:3000 (Docs: http://localhost:3000/docs)");`
-    : `app.listen(3000);
-console.log("🔥 BareJS (${runtime}) running on http://localhost:3000 (Docs: http://localhost:3000/docs)");`;
-
-  return `import { BareJS, Type, healthcheck, securityHeaders, type Context } from "${importPkg}";
-
-const app = new BareJS();
-
-// Structured JSON request logging & security headers
-app.useLog({ format: "json" });
-app.use(securityHeaders());
-app.use(healthcheck({ path: "/health", readyPath: "/ready", version: "1.0.0" }));
-
-// Automatic OpenAPI 3.1 spec (/docs/json) + Scalar interactive UI (/docs)
-app.docs("/docs", {
-  title: ${JSON.stringify(`${pkgName} API`)},
-  version: "1.0.0",
-  description: "High-performance BareJS API with TypeBox validation & OpenAPI 3.1"
-});
-
-// Basic GET route
-app.get(
-  "/",
-  {
-    detail: { summary: "Root welcome endpoint", tags: ["General"] },
-    response: Type.Object({
-      message: Type.String(),
-      runtime: Type.String(),
-      docs: Type.String()
-    })
-  },
-  () => ({
-    message: "Welcome to BareJS!",
-    runtime: ${JSON.stringify(runtimeLabel)},
-    docs: "/docs"
-  })
-);
-
-// Route with Parameters (JIT extracted + TypeBox auto-coercion)
-app.get(
-  "/user/:id",
-  {
-    detail: { summary: "Get user by ID", tags: ["Users"] },
-    params: Type.Object({ id: Type.Integer() }),
-    response: Type.Object({
-      id: Type.Integer(),
-      message: Type.String()
-    })
-  },
-  (ctx: Context) => {
-    const id = ctx.params.id;
+export const app = new BareJS<Env>()
+  .use(
+    securityHeaders(),
+    cors(),
+    tracing(),
+    etag(),
+    healthcheck({ path: "/health", readyPath: "/ready", version: "1.0.0" })
+  )
+  .get("/", cache({ cacheControl: "public, max-age=60" }), (ctx) => ({
+    message: "Welcome to BareJS Edge!",
+    runtime: ${JSON.stringify(runtime)},
+    bundle: "barejs/edge (20 KB gz zero-Node)",
+    env: ctx.env?.APP_ENV ?? "development"
+  }))
+  .get("/users/:id{[0-9]+}", (ctx) => {
+    const id = Number(ctx.params.id);
+    if (id === 0) {
+      return ctx.problem(404, {
+        code: "USER_NOT_FOUND",
+        detail: "User 0 does not exist"
+      });
+    }
     return {
       id,
       message: \`User ID is \${id}\`
     };
-  }
-);
-
-// POST route with Unified Schema Validation & automatic secret stripping
-app.post(
-  "/submit",
-  {
-    detail: { summary: "Submit payload", tags: ["General"] },
-    body: Type.Object({
-      name: Type.String({ minLength: 1 }),
-      qty: Type.Optional(Type.Integer({ minimum: 1 }))
-    }),
-    response: Type.Object({
-      received: Type.Boolean(),
-      data: Type.Object({
-        name: Type.String(),
-        qty: Type.Optional(Type.Integer())
-      })
-    })
-  },
-  (ctx: Context) => {
+  })
+  .post("/submit", async (ctx) => {
+    const data = await ctx.jsonBody();
     ctx.status(201);
     return {
       received: true,
-      data: ctx.body,
-      internal_secret: "stripped-by-response-schema"
+      data
+    };
+  });
+
+${exportBlock}`;
+}
+
+function buildSchemaSnippets(validator: ValidatorTarget) {
+  if (validator === "zod") {
+    return {
+      coreImport: "",
+      extraImport: `import { z } from "zod";\n`,
+      rootResponse: `z.object({
+        message: z.string(),
+        runtime: z.string(),
+        docs: z.string()
+      })`,
+      userParams: `z.object({ id: z.coerce.number().int() })`,
+      user200: `z.object({ id: z.number().int(), message: z.string() })`,
+      user404: `z.object({
+          type: z.string(),
+          title: z.string(),
+          status: z.number(),
+          code: z.string(),
+          detail: z.string()
+        })`,
+      submitBody: `z.object({
+        name: z.string().min(1),
+        qty: z.number().int().min(1).optional()
+      })`,
+      submit201: `z.object({
+          received: z.boolean(),
+          data: z.object({
+            name: z.string(),
+            qty: z.number().int().optional()
+          })
+        })`
     };
   }
-);
 
-${listenBlock}
+  if (validator === "native") {
+    return {
+      coreImport: ", native",
+      extraImport: "",
+      rootResponse: `native({
+        type: "object",
+        required: ["message", "runtime", "docs"],
+        properties: {
+          message: { type: "string" },
+          runtime: { type: "string" },
+          docs: { type: "string" }
+        }
+      })`,
+      userParams: `native({
+        type: "object",
+        required: ["id"],
+        properties: { id: { type: "integer" } }
+      })`,
+      user200: `native({
+          type: "object",
+          required: ["id", "message"],
+          properties: { id: { type: "integer" }, message: { type: "string" } }
+        })`,
+      user404: `native({
+          type: "object",
+          required: ["type", "title", "status", "code", "detail"],
+          properties: {
+            type: { type: "string" },
+            title: { type: "string" },
+            status: { type: "number" },
+            code: { type: "string" },
+            detail: { type: "string" }
+          }
+        })`,
+      submitBody: `native({
+        type: "object",
+        required: ["name"],
+        properties: {
+          name: { type: "string", minLength: 1 },
+          qty: { type: "integer", minimum: 1 }
+        }
+      })`,
+      submit201: `native({
+          type: "object",
+          required: ["received", "data"],
+          properties: {
+            received: { type: "boolean" },
+            data: {
+              type: "object",
+              required: ["name"],
+              properties: {
+                name: { type: "string" },
+                qty: { type: "integer" }
+              }
+            }
+          }
+        })`
+    };
+  }
+
+  // Default: typebox
+  return {
+    coreImport: ", Type",
+    extraImport: "",
+    rootResponse: `Type.Object({
+        message: Type.String(),
+        runtime: Type.String(),
+        docs: Type.String()
+      })`,
+    userParams: `Type.Object({ id: Type.Integer() })`,
+    user200: `Type.Object({ id: Type.Integer(), message: Type.String() })`,
+    user404: `Type.Object({
+          type: Type.String(),
+          title: Type.String(),
+          status: Type.Number(),
+          code: Type.String(),
+          detail: Type.String()
+        })`,
+    submitBody: `Type.Object({
+        name: Type.String({ minLength: 1 }),
+        qty: Type.Optional(Type.Integer({ minimum: 1 }))
+      })`,
+    submit201: `Type.Object({
+          received: Type.Boolean(),
+          data: Type.Object({
+            name: Type.String(),
+            qty: Type.Optional(Type.Integer())
+          })
+        })`
+  };
+}
+
+function buildServerStarterCode(
+  pkgName: string,
+  runtime: "bun" | "node" | "node-uws" | "deno" | "aws-lambda",
+  opts: Pick<CliOptions, "validator" | "devtools" | "mcp" | "metrics">
+): string {
+  const isNode = runtime === "node" || runtime === "node-uws";
+  const isUws = runtime === "node-uws";
+  const isDeno = runtime === "deno";
+  const isLambda = runtime === "aws-lambda";
+
+  const importPkg = isNode ? "barejs/node" : "barejs";
+  const schemas = buildSchemaSnippets(opts.validator);
+
+  const extraImports: string[] = [];
+  if (isNode) {
+    extraImports.push(`import { resolve } from "node:path";`);
+    extraImports.push(`import { fileURLToPath } from "node:url";`);
+  }
+  if (schemas.extraImport) extraImports.push(schemas.extraImport.trimEnd());
+  if (isLambda) extraImports.push(`import { awsLambda } from "barejs/aws-lambda";`);
+  if (opts.devtools) extraImports.push(`import { devtools } from "barejs/devtools";`);
+  if (opts.metrics) extraImports.push(`import { metrics } from "barejs/metrics";`);
+  if (opts.mcp) extraImports.push(`import { mcp } from "barejs/mcp";`);
+
+  const preRoutePlugins: string[] = [
+    `securityHeaders()`,
+    `cors()`,
+    `tracing()`,
+    `healthcheck({ path: "/health", readyPath: "/ready", version: "1.0.0" })`
+  ];
+  if (opts.devtools) preRoutePlugins.push(`devtools({ path: "/__bare" })`);
+  if (opts.metrics) preRoutePlugins.push(`metrics("/metrics")`);
+
+  const postRouteMcp = opts.mcp
+    ? `\n  // Mount MCP after routes so it auto-discovers every registered endpoint\n  .use(mcp({ path: "/mcp", name: ${JSON.stringify(`${pkgName}-mcp`)} }))`
+    : "";
+
+  let entryBlock = "";
+  if (isLambda) {
+    entryBlock = `export const handler = awsLambda(app);\n`;
+  } else if (isDeno) {
+    entryBlock = `if (import.meta.main) {
+  const port = Number(Deno.env.get("PORT") ?? 3000);
+  Deno.serve({ port }, (req, info) => app.fetch(req, info.remoteAddr.hostname));
+  console.log(\`🔥 BareJS (Deno) running on http://localhost:\${port} (Docs: http://localhost:\${port}/docs)\`);
+}\n`;
+  } else if (isNode) {
+    const listenCall = isUws
+      ? `app.listen(port, "0.0.0.0", false, { engine: "uws" })`
+      : `app.listen(port)`;
+    const label = isUws ? "Node.js + uWebSockets.js" : "Node.js";
+    entryBlock = `if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const port = Number(process.env.PORT ?? 3000);
+  ${listenCall};
+  console.log(\`🔥 BareJS (${label}) running on http://localhost:\${port} (Docs: http://localhost:\${port}/docs)\`);
+}\n`;
+  } else {
+    entryBlock = `if (import.meta.main) {
+  const port = Number(process.env.PORT ?? 3000);
+  app.listen(port);
+  console.log(\`🔥 BareJS (Bun) running on http://localhost:\${port} (Docs: http://localhost:\${port}/docs)\`);
+}\n`;
+  }
+
+  return `import { BareJS${schemas.coreImport}, cors, tracing, healthcheck, securityHeaders } from "${importPkg}";
+${extraImports.length ? extraImports.join("\n") + "\n" : ""}
+export const app = new BareJS()
+  .useLog({ format: "json" })
+  .use(
+    ${preRoutePlugins.join(",\n    ")}
+  )
+  .docs("/docs", {
+    title: ${JSON.stringify(`${pkgName} API`)},
+    version: "1.0.0",
+    description: "High-performance BareJS API with unified schema validation & OpenAPI 3.1"
+  })
+  .get(
+    "/",
+    {
+      detail: { summary: "Root welcome endpoint", tags: ["General"] },
+      response: ${schemas.rootResponse}
+    },
+    () => ({
+      message: "Welcome to BareJS!",
+      runtime: ${JSON.stringify(runtime)},
+      docs: "/docs"
+    })
+  )
+  .get(
+    "/users/:id{[0-9]+}",
+    {
+      detail: { summary: "Get user by numeric ID", tags: ["Users"] },
+      params: ${schemas.userParams},
+      response: {
+        200: ${schemas.user200},
+        404: ${schemas.user404}
+      }
+    },
+    (ctx) => {
+      const id = Number(ctx.params.id);
+      if (id === 0) {
+        return ctx.problem(404, {
+          code: "USER_NOT_FOUND",
+          detail: "User 0 does not exist"
+        });
+      }
+      return {
+        id,
+        message: \`User ID is \${id}\`
+      };
+    }
+  )
+  .post(
+    "/submit",
+    {
+      detail: { summary: "Submit payload with secret stripping", tags: ["General"] },
+      body: ${schemas.submitBody},
+      response: {
+        201: ${schemas.submit201}
+      }
+    },
+    (ctx) => {
+      ctx.status(201);
+      return {
+        received: true,
+        data: ctx.body,
+        internal_secret: "stripped-by-response-schema"
+      };
+    }
+  )${postRouteMcp};
+
+export type App = typeof app;
+
+${entryBlock}`;
+}
+
+function buildStarterTest(runtime: RuntimeTarget): string {
+  if (EDGE_RUNTIMES.has(runtime)) {
+    const appImportPath =
+      runtime === "cloudflare-pages"
+        ? "./functions/[[path]]"
+        : runtime === "netlify"
+        ? "./netlify/functions/api"
+        : "./index";
+    return `import { describe, expect, test } from "bun:test";
+import { app } from "${appImportPath}";
+
+describe("BareJS Edge Starter", () => {
+  test("GET / returns welcome payload", async () => {
+    const res = await app.fetch(new Request("http://localhost/"));
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as { message: string; runtime: string };
+    expect(data.message).toBe("Welcome to BareJS Edge!");
+    expect(data.runtime).toBe(${JSON.stringify(runtime)});
+  });
+
+  test("GET /users/:id returns 200 or RFC 9457 404 Problem Details", async () => {
+    const okRes = await app.fetch(new Request("http://localhost/users/42"));
+    expect(okRes.status).toBe(200);
+    expect(await okRes.json()).toEqual({ id: 42, message: "User ID is 42" });
+
+    const notFoundRes = await app.fetch(new Request("http://localhost/users/0"));
+    expect(notFoundRes.status).toBe(404);
+    expect(notFoundRes.headers.get("content-type")).toContain("application/problem+json");
+    const err = (await notFoundRes.json()) as { code: string };
+    expect(err.code).toBe("USER_NOT_FOUND");
+  });
+});
+`;
+  }
+
+  if (runtime === "deno") {
+    return `import { assertEquals } from "jsr:@std/assert";
+import { bareRpc } from "barejs";
+import { app } from "./index.ts";
+
+Deno.test("GET / via app.request()", async () => {
+  const res = await app.request("/");
+  assertEquals(res.status, 200);
+  const data = await res.json();
+  assertEquals(data.message, "Welcome to BareJS!");
+});
+
+Deno.test("POST /submit via bareRpc(app) strips internal_secret", async () => {
+  const api = bareRpc(app);
+  const { data, status } = await api.submit.post({
+    body: { name: "BareJS", qty: 2 }
+  });
+  assertEquals(status, 201);
+  assertEquals(data, { received: true, data: { name: "BareJS", qty: 2 } });
+});
+`;
+  }
+
+  const testImport =
+    runtime === "node" || runtime === "node-uws"
+      ? `import { describe, it } from "node:test";\nimport assert from "node:assert/strict";`
+      : `import { describe, expect, test } from "bun:test";`;
+
+  if (runtime === "node" || runtime === "node-uws") {
+    return `${testImport}
+import { bareRpc } from "barejs/node";
+import { app } from "./index.ts";
+
+describe("BareJS Starter (In-Memory)", () => {
+  it("GET / via app.request()", async () => {
+    const res = await app.request("/");
+    assert.equal(res.status, 200);
+    const data = (await res.json()) as { message: string };
+    assert.equal(data.message, "Welcome to BareJS!");
+  });
+
+  it("GET /users/0 returns RFC 9457 404 Problem Details", async () => {
+    const res = await app.request("/users/0");
+    assert.equal(res.status, 404);
+    const body = (await res.json()) as { code: string };
+    assert.equal(body.code, "USER_NOT_FOUND");
+  });
+
+  it("POST /submit via bareRpc(app) strips undeclared fields", async () => {
+    const api = bareRpc(app);
+    const { data, status } = await api.submit.post({
+      body: { name: "BareJS", qty: 3 }
+    });
+    assert.equal(status, 201);
+    assert.deepEqual(data, { received: true, data: { name: "BareJS", qty: 3 } });
+  });
+});
+`;
+  }
+
+  return `${testImport}
+import { bareRpc } from "barejs";
+import { app } from "./index";
+
+describe("BareJS Starter (In-Memory)", () => {
+  test("GET / via app.request()", async () => {
+    const res = await app.request("/");
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as { message: string; runtime: string };
+    expect(data.message).toBe("Welcome to BareJS!");
+    expect(data.runtime).toBe(${JSON.stringify(runtime)});
+  });
+
+  test("GET /users/:id returns 200 and RFC 9457 404 Problem Details", async () => {
+    const okRes = await app.request("/users/42");
+    expect(okRes.status).toBe(200);
+    expect(await okRes.json()).toEqual({ id: 42, message: "User ID is 42" });
+
+    const notFoundRes = await app.request("/users/0");
+    expect(notFoundRes.status).toBe(404);
+    expect(notFoundRes.headers.get("content-type")).toContain("application/problem+json");
+    const err = (await notFoundRes.json()) as { code: string };
+    expect(err.code).toBe("USER_NOT_FOUND");
+  });
+
+  test("POST /submit via bareRpc(app) validates body and strips internal_secret", async () => {
+    const api = bareRpc(app);
+    const { data, status } = await api.submit.post({
+      body: { name: "BareJS", qty: 3 }
+    });
+    expect(status).toBe(201);
+    expect(data).toEqual({ received: true, data: { name: "BareJS", qty: 3 } });
+    expect("internal_secret" in (data as Record<string, unknown>)).toBe(false);
+  });
+});
 `;
 }
 
-function buildWranglerToml(pkgName: string): string {
+function buildWranglerToml(pkgName: string, isPages = false): string {
+  if (isPages) {
+    return `name = ${JSON.stringify(pkgName)}
+compatibility_date = "2026-01-01"
+pages_build_output_dir = "public"
+`;
+  }
   return `name = ${JSON.stringify(pkgName)}
 main = "index.ts"
 compatibility_date = "2026-01-01"
 `;
 }
 
+function buildNetlifyToml(): string {
+  return `[functions]
+  directory = "netlify/functions"
+  node_bundler = "esbuild"
+`;
+}
+
 function buildPackageJson(
   pkgName: string,
   runtime: RuntimeTarget,
-  bareVersion: string,
-  typeboxVersion: string,
-  edgeVersions?: { workersTypes: string; wrangler: string }
+  validator: ValidatorTarget,
+  versions: {
+    bare: string;
+    typebox: string;
+    zod: string;
+    workersTypes: string;
+    wrangler: string;
+    esbuild: string;
+  }
 ) {
-  if (runtime === "edge") {
+  const validatorDeps: Record<string, string> = {};
+  if (!EDGE_RUNTIMES.has(runtime)) {
+    if (validator === "typebox") validatorDeps["@sinclair/typebox"] = versions.typebox;
+    else if (validator === "zod") validatorDeps["zod"] = versions.zod;
+  }
+
+  if (runtime === "edge" || runtime === "cloudflare-pages") {
+    const devScript = runtime === "cloudflare-pages" ? "npx wrangler pages dev" : "npx wrangler dev";
+    const deployScript = runtime === "cloudflare-pages" ? "npx wrangler pages deploy public" : "npx wrangler deploy";
     return {
       name: pkgName,
       version: "1.0.0",
       type: "module",
       scripts: {
-        dev: "npx wrangler dev",
-        deploy: "npx wrangler deploy"
+        dev: devScript,
+        deploy: deployScript,
+        test: "bun test",
+        typecheck: "tsc --noEmit"
       },
       dependencies: {
-        "barejs": bareVersion
+        barejs: versions.bare
       },
       devDependencies: {
-        "@cloudflare/workers-types": edgeVersions?.workersTypes ?? "latest",
-        "wrangler": edgeVersions?.wrangler ?? "latest",
-        "typescript": "^5.7.0"
+        "@cloudflare/workers-types": versions.workersTypes,
+        wrangler: versions.wrangler,
+        typescript: "^5.8.0"
+      }
+    };
+  }
+
+  if (runtime === "netlify") {
+    return {
+      name: pkgName,
+      version: "1.0.0",
+      type: "module",
+      scripts: {
+        dev: "npx netlify dev",
+        deploy: "npx netlify deploy --prod",
+        test: "bun test",
+        typecheck: "tsc --noEmit"
+      },
+      dependencies: {
+        barejs: versions.bare
+      },
+      devDependencies: {
+        typescript: "^5.8.0"
+      }
+    };
+  }
+
+  if (runtime === "aws-lambda") {
+    return {
+      name: pkgName,
+      version: "1.0.0",
+      type: "module",
+      scripts: {
+        build: "esbuild index.ts --bundle --platform=node --target=node22 --format=esm --outfile=dist/index.mjs",
+        test: "bun test",
+        typecheck: "tsc --noEmit"
+      },
+      dependencies: {
+        barejs: versions.bare,
+        ...validatorDeps
+      },
+      devDependencies: {
+        esbuild: versions.esbuild,
+        "@types/node": "^22.0.0",
+        typescript: "^5.8.0"
       }
     };
   }
 
   if (runtime === "node" || runtime === "node-uws") {
     const dependencies: Record<string, string> = {
-      "barejs": bareVersion,
-      "@sinclair/typebox": typeboxVersion
+      barejs: versions.bare,
+      ...validatorDeps
     };
     if (runtime === "node-uws") {
       dependencies["uWebSockets.js"] = "github:uNetworking/uWebSockets.js#v20.51.0";
@@ -319,13 +794,15 @@ function buildPackageJson(
       type: "module",
       scripts: {
         dev: "npx tsx watch index.ts",
-        start: "node --import tsx index.ts"
+        start: "node --import tsx index.ts",
+        test: "node --import tsx --test index.test.ts",
+        typecheck: "tsc --noEmit"
       },
       dependencies,
       devDependencies: {
         "@types/node": "^22.0.0",
-        "tsx": "^4.19.2",
-        "typescript": "^5.7.0"
+        tsx: "^4.19.2",
+        typescript: "^5.8.0"
       }
     };
   }
@@ -337,41 +814,61 @@ function buildPackageJson(
     scripts: {
       dev: "bun --watch index.ts",
       build: "bun build ./index.ts --outdir ./dist --target bun",
-      start: "bun ./dist/index.js"
+      start: "bun ./dist/index.js",
+      test: "bun test",
+      typecheck: "tsc --noEmit"
     },
     dependencies: {
-      "barejs": bareVersion,
-      "@sinclair/typebox": typeboxVersion
+      barejs: versions.bare,
+      ...validatorDeps
     },
     devDependencies: {
-      "bun-types": "latest"
+      "bun-types": "latest",
+      typescript: "^5.8.0"
     }
   };
 }
 
-function buildDenoJson(bareVersion: string, typeboxVersion: string) {
+function buildDenoJson(
+  bareVersion: string,
+  validator: ValidatorTarget,
+  typeboxVersion: string,
+  zodVersion: string
+) {
   const bareSpecifier = bareVersion === "latest" ? "npm:barejs" : `npm:barejs@${bareVersion}`;
-  const typeboxSpecifier =
-    typeboxVersion === "latest" ? "npm:@sinclair/typebox" : `npm:@sinclair/typebox@${typeboxVersion}`;
+  const imports: Record<string, string> = {
+    barejs: bareSpecifier,
+    "barejs/": `${bareSpecifier}/`
+  };
+  if (validator === "typebox") {
+    imports["@sinclair/typebox"] =
+      typeboxVersion === "latest" ? "npm:@sinclair/typebox" : `npm:@sinclair/typebox@${typeboxVersion}`;
+  } else if (validator === "zod") {
+    imports["zod"] = zodVersion === "latest" ? "npm:zod" : `npm:zod@${zodVersion}`;
+  }
   return {
+    compilerOptions: {
+      jsx: "react-jsx",
+      jsxImportSource: "barejs"
+    },
     tasks: {
       dev: "deno run --allow-net --allow-env --allow-read --watch index.ts",
-      start: "deno run --allow-net --allow-env --allow-read index.ts"
+      start: "deno run --allow-net --allow-env --allow-read index.ts",
+      test: "deno test --allow-net --allow-env --allow-read"
     },
-    imports: {
-      "barejs": bareSpecifier,
-      "@sinclair/typebox": typeboxSpecifier
-    }
+    imports
   };
 }
 
 function buildTsConfig(runtime: RuntimeTarget) {
-  const isNode = runtime === "node" || runtime === "node-uws";
+  const isNodeLike = runtime === "node" || runtime === "node-uws" || runtime === "aws-lambda";
   const types =
-    runtime === "edge"
+    runtime === "edge" || runtime === "cloudflare-pages"
       ? ["@cloudflare/workers-types"]
-      : isNode
+      : isNodeLike
       ? ["node"]
+      : runtime === "netlify"
+      ? []
       : ["bun-types"];
 
   return {
@@ -381,6 +878,7 @@ function buildTsConfig(runtime: RuntimeTarget) {
       module: "Preserve",
       moduleDetection: "force",
       jsx: "react-jsx",
+      jsxImportSource: "barejs",
       allowJs: true,
       moduleResolution: "bundler",
       allowImportingTsExtensions: true,
@@ -391,7 +889,7 @@ function buildTsConfig(runtime: RuntimeTarget) {
       noFallthroughCasesInSwitch: true,
       noUncheckedIndexedAccess: true,
       noImplicitOverride: true,
-      types
+      ...(types.length > 0 ? { types } : {})
     }
   };
 }
@@ -449,38 +947,76 @@ async function init() {
   }
 
   const runtime: RuntimeTarget = parsed.runtime ?? (await promptRuntime());
+  const isEdge = EDGE_RUNTIMES.has(runtime);
 
-  const [bareVersion, typeboxVersion, workersTypesVersion, wranglerVersion] = await Promise.all([
-    resolveLatestVersion("barejs", "latest"),
-    runtime === "edge" ? Promise.resolve("latest") : resolveLatestVersion("@sinclair/typebox", "latest"),
-    runtime === "edge" ? resolveLatestVersion("@cloudflare/workers-types", "latest") : Promise.resolve("latest"),
-    runtime === "edge" ? resolveLatestVersion("wrangler", "latest") : Promise.resolve("latest")
-  ]);
+  if (isEdge && (parsed.devtools || parsed.mcp || parsed.metrics)) {
+    console.log("ℹ️  Note: --devtools, --mcp, and --metrics target BareJS server/Lambda runtimes and are skipped on barejs/edge.");
+  }
 
-  console.log(`\n🚀 Initializing BareJS (${bareVersion}) project "${projectName}" [runtime: ${runtime}]...`);
+  const needsTypebox = !isEdge && parsed.validator === "typebox";
+  const needsZod = !isEdge && parsed.validator === "zod";
+  const needsCf = runtime === "edge" || runtime === "cloudflare-pages";
+  const needsEsbuild = runtime === "aws-lambda";
+
+  const [bareVersion, typeboxVersion, zodVersion, workersTypesVersion, wranglerVersion, esbuildVersion] =
+    await Promise.all([
+      resolveLatestVersion("barejs", "latest"),
+      needsTypebox ? resolveLatestVersion("@sinclair/typebox", "latest") : Promise.resolve("latest"),
+      needsZod ? resolveLatestVersion("zod", "latest") : Promise.resolve("latest"),
+      needsCf ? resolveLatestVersion("@cloudflare/workers-types", "latest") : Promise.resolve("latest"),
+      needsCf ? resolveLatestVersion("wrangler", "latest") : Promise.resolve("latest"),
+      needsEsbuild ? resolveLatestVersion("esbuild", "latest") : Promise.resolve("latest")
+    ]);
+
+  console.log(
+    `\n🚀 Initializing BareJS (${bareVersion}) project "${projectName}" [runtime: ${runtime}${isEdge ? "" : `, validator: ${parsed.validator}`}]...`
+  );
 
   // 2. Create directory structure
   await mkdir(root, { recursive: true });
 
   // 3. Generate starter files
-  const indexTs = buildStarterCode(pkgName, runtime);
-  await writeFile(join(root, "index.ts"), indexTs, "utf8");
-  await writeFile(join(root, ".gitignore"), "node_modules/\ndist/\n.env\n.wrangler/\n", "utf8");
+  if (runtime === "cloudflare-pages") {
+    await mkdir(join(root, "functions"), { recursive: true });
+    await mkdir(join(root, "public"), { recursive: true });
+    await writeFile(join(root, "functions/[[path]].ts"), buildEdgeStarterCode("cloudflare-pages"), "utf8");
+    await writeFile(join(root, "public/index.html"), `<!doctype html><html><body><h1>${pkgName}</h1></body></html>\n`, "utf8");
+    await writeFile(join(root, "wrangler.toml"), buildWranglerToml(pkgName, true), "utf8");
+  } else if (runtime === "netlify") {
+    await mkdir(join(root, "netlify/functions"), { recursive: true });
+    await writeFile(join(root, "netlify/functions/api.ts"), buildEdgeStarterCode("netlify"), "utf8");
+    await writeFile(join(root, "netlify.toml"), buildNetlifyToml(), "utf8");
+  } else if (runtime === "edge") {
+    await writeFile(join(root, "index.ts"), buildEdgeStarterCode("edge"), "utf8");
+    await writeFile(join(root, "wrangler.toml"), buildWranglerToml(pkgName, false), "utf8");
+  } else {
+    const serverCode = buildServerStarterCode(pkgName, runtime, {
+      validator: parsed.validator,
+      devtools: parsed.devtools,
+      mcp: parsed.mcp,
+      metrics: parsed.metrics
+    });
+    await writeFile(join(root, "index.ts"), serverCode, "utf8");
+  }
+
+  await writeFile(join(root, "index.test.ts"), buildStarterTest(runtime), "utf8");
+  await writeFile(join(root, ".gitignore"), "node_modules/\ndist/\n.env\n.wrangler/\n.netlify/\n", "utf8");
 
   if (runtime === "deno") {
-    const denoJson = buildDenoJson(bareVersion, typeboxVersion);
+    const denoJson = buildDenoJson(bareVersion, parsed.validator, typeboxVersion, zodVersion);
     await writeFile(join(root, "deno.json"), JSON.stringify(denoJson, null, 2) + "\n", "utf8");
   } else {
-    const pkg = buildPackageJson(pkgName, runtime, bareVersion, typeboxVersion, {
+    const pkg = buildPackageJson(pkgName, runtime, parsed.validator, {
+      bare: bareVersion,
+      typebox: typeboxVersion,
+      zod: zodVersion,
       workersTypes: workersTypesVersion,
-      wrangler: wranglerVersion
+      wrangler: wranglerVersion,
+      esbuild: esbuildVersion
     });
     const tsConfig = buildTsConfig(runtime);
     await writeFile(join(root, "package.json"), JSON.stringify(pkg, null, 2) + "\n", "utf8");
     await writeFile(join(root, "tsconfig.json"), JSON.stringify(tsConfig, null, 2) + "\n", "utf8");
-    if (runtime === "edge") {
-      await writeFile(join(root, "wrangler.toml"), buildWranglerToml(pkgName), "utf8");
-    }
   }
 
   // 4. Install dependencies unless --no-install or Deno
@@ -500,7 +1036,9 @@ async function init() {
   const runCmd =
     runtime === "deno"
       ? "deno task dev"
-      : runtime === "node" || runtime === "node-uws" || runtime === "edge"
+      : runtime === "aws-lambda"
+      ? "npm run build"
+      : runtime === "node" || runtime === "node-uws" || isEdge
       ? "npm run dev"
       : "bun dev";
 
@@ -510,13 +1048,19 @@ async function init() {
     console.log(`  ${runtime === "bun" ? "bun install" : "npm install"}`);
   }
   console.log(`  ${runCmd}`);
-  if (runtime === "edge") {
+  if (isEdge) {
     console.log(`\n⚡ Edge Runtime: barejs/edge (20 KB gz zero-Node bundle)`);
-    console.log(`🚀 Deploy:       npm run deploy\n`);
+    console.log(`🚀 Deploy:       npm run deploy`);
+  } else if (runtime === "aws-lambda") {
+    console.log(`\n☁️  AWS Lambda:  handler exported from index.ts (bundle via npm run build)`);
   } else {
     console.log(`\n📘 OpenAPI UI:   http://localhost:3000/docs`);
-    console.log(`📄 OpenAPI JSON: http://localhost:3000/docs/json\n`);
+    console.log(`📄 OpenAPI JSON: http://localhost:3000/docs/json`);
+    if (parsed.devtools) console.log(`🛠️  DevTools UI:  http://localhost:3000/__bare`);
+    if (parsed.mcp) console.log(`🤖 MCP Server:   http://localhost:3000/mcp`);
+    if (parsed.metrics) console.log(`📊 Metrics:      http://localhost:3000/metrics`);
   }
+  console.log(`🤖 AI Skill:     bunx skills add xarhang/bareJS\n`);
 }
 
 init().catch((err) => {

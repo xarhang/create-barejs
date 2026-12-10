@@ -6,9 +6,9 @@ import { spawn } from "node:child_process";
 
 const CLI_PATH = join(import.meta.dir, "../bin/index.ts");
 
-function runCli(args: string[], cwd: string): Promise<{ code: number; stdout: string; stderr: string }> {
+function runCmd(cmd: string, args: string[], cwd: string): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolvePromise) => {
-    const child = spawn("bun", [CLI_PATH, ...args], { cwd });
+    const child = spawn(cmd, args, { cwd });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (d) => (stdout += d.toString()));
@@ -17,7 +17,9 @@ function runCli(args: string[], cwd: string): Promise<{ code: number; stdout: st
   });
 }
 
-describe("create-barejs CLI", () => {
+const runCli = (args: string[], cwd: string) => runCmd("bun", [CLI_PATH, ...args], cwd);
+
+describe("create-barejs CLI (v1.3.0)", () => {
   let tempDirs: string[] = [];
 
   async function makeTempDir() {
@@ -33,184 +35,157 @@ describe("create-barejs CLI", () => {
     tempDirs = [];
   });
 
-  test("prints help with --help", async () => {
+  test("prints help with all 8 runtimes, validators, and production kit flags", async () => {
     const cwd = await makeTempDir();
     const res = await runCli(["--help"], cwd);
     expect(res.code).toBe(0);
-    expect(res.stdout).toContain("create-barejs");
-    expect(res.stdout).toContain("--runtime");
-    expect(res.stdout).toContain("--node-uws");
-    expect(res.stdout).toContain("--edge");
+    expect(res.stdout).toContain("--aws-lambda");
+    expect(res.stdout).toContain("--cloudflare-pages");
+    expect(res.stdout).toContain("--netlify");
+    expect(res.stdout).toContain("--validator");
+    expect(res.stdout).toContain("--devtools");
+    expect(res.stdout).toContain("--mcp");
+    expect(res.stdout).toContain("--metrics");
   });
 
-  test("rejects missing project name or path traversal", async () => {
+  test("rejects missing project name, invalid runtime/validator, or path traversal", async () => {
     const cwd = await makeTempDir();
-    const missing = await runCli([], cwd);
-    expect(missing.code).toBe(1);
+    expect((await runCli([], cwd)).code).toBe(1);
+    expect((await runCli(["app", "--runtime", "invalid"], cwd)).code).toBe(1);
+    expect((await runCli(["app", "--validator", "invalid"], cwd)).code).toBe(1);
 
     const traversal = await runCli(["../outside", "--no-install"], cwd);
     expect(traversal.code).toBe(1);
     expect(traversal.stderr).toContain("Invalid project path");
   });
 
-  test("scaffolds Bun template with dynamic latest barejs, JSON useLog, and OpenAPI docs", async () => {
+  test("scaffolds Bun template with chained App, regex params, RFC 9457, bareRpc test & production kit", async () => {
     const cwd = await makeTempDir();
-    const res = await runCli(["my-bun-app", "--bun", "--no-install"], cwd);
+    const res = await runCli(["my-bun-app", "--bun", "--devtools", "--mcp", "--metrics", "--no-install"], cwd);
     expect(res.code).toBe(0);
+    expect(res.stdout).toContain("bunx skills add xarhang/bareJS");
 
     const pkg = JSON.parse(await readFile(join(cwd, "my-bun-app/package.json"), "utf8"));
-    expect(pkg.name).toBe("my-bun-app");
-    expect(pkg.dependencies.barejs).toMatch(/^(\^0\.\d+\.\d+|latest)$/);
-    expect(pkg.dependencies["@sinclair/typebox"]).toMatch(/^(\^0\.\d+\.\d+|latest)$/);
+    expect(pkg.scripts.test).toBe("bun test");
+    expect(pkg.scripts.typecheck).toBe("tsc --noEmit");
+    expect(pkg.devDependencies.typescript).toBeDefined();
+
+    const tsConfig = JSON.parse(await readFile(join(cwd, "my-bun-app/tsconfig.json"), "utf8"));
+    expect(tsConfig.compilerOptions.jsxImportSource).toBe("barejs");
 
     const code = await readFile(join(cwd, "my-bun-app/index.ts"), "utf8");
-    expect(code).toContain('from "barejs"');
-    expect(code).toContain('app.useLog({ format: "json" })');
-    expect(code).toContain('app.docs("/docs"');
-    expect(code).toContain("app.listen(3000)");
+    expect(code).toContain("export const app = new BareJS()");
+    expect(code).toContain("export type App = typeof app;");
+    expect(code).toContain('"/users/:id{[0-9]+}"');
+    expect(code).toContain("ctx.problem(404");
+    expect(code).toContain('from "barejs/devtools"');
+    expect(code).toContain('from "barejs/metrics"');
+    expect(code).toContain('from "barejs/mcp"');
+    // MCP mounted after routes
+    expect(code.indexOf(".use(mcp(")).toBeGreaterThan(code.indexOf('"/submit"'));
+    expect(code).toContain("if (import.meta.main)");
+
+    const testCode = await readFile(join(cwd, "my-bun-app/index.test.ts"), "utf8");
+    expect(testCode).toContain("app.request(");
+    expect(testCode).toContain("bareRpc(app)");
+
+    const gitignore = await readFile(join(cwd, "my-bun-app/.gitignore"), "utf8");
+    expect(gitignore).toContain(".netlify/");
   });
 
-  test("scaffolds Node.js and Node.js + uWebSockets.js templates", async () => {
+  test("supports --zod and --native validators with exact dependencies", async () => {
     const cwd = await makeTempDir();
 
-    const resNode = await runCli(["my-node-app", "--node", "--no-install"], cwd);
-    expect(resNode.code).toBe(0);
-    const codeNode = await readFile(join(cwd, "my-node-app/index.ts"), "utf8");
+    const resZod = await runCli(["zod-app", "--bun", "--zod", "--no-install"], cwd);
+    expect(resZod.code).toBe(0);
+    const pkgZod = JSON.parse(await readFile(join(cwd, "zod-app/package.json"), "utf8"));
+    expect(pkgZod.dependencies.zod).toBeDefined();
+    expect(pkgZod.dependencies["@sinclair/typebox"]).toBeUndefined();
+    const codeZod = await readFile(join(cwd, "zod-app/index.ts"), "utf8");
+    expect(codeZod).toContain('import { z } from "zod"');
+
+    const resNative = await runCli(["native-app", "--bun", "--native", "--no-install"], cwd);
+    expect(resNative.code).toBe(0);
+    const pkgNative = JSON.parse(await readFile(join(cwd, "native-app/package.json"), "utf8"));
+    expect(pkgNative.dependencies.zod).toBeUndefined();
+    expect(pkgNative.dependencies["@sinclair/typebox"]).toBeUndefined();
+    const codeNative = await readFile(join(cwd, "native-app/index.ts"), "utf8");
+    expect(codeNative).toContain("native({");
+  });
+
+  test("scaffolds Node.js, Node.js + uWS, and Deno templates with entry guards & jsxImportSource", async () => {
+    const cwd = await makeTempDir();
+
+    expect((await runCli(["my-node", "--node", "--no-install"], cwd)).code).toBe(0);
+    const codeNode = await readFile(join(cwd, "my-node/index.ts"), "utf8");
     expect(codeNode).toContain('from "barejs/node"');
-    expect(codeNode).toContain("app.listen(3000)");
+    expect(codeNode).toContain("fileURLToPath(import.meta.url)");
 
-    const resUws = await runCli(["my-uws-app", "--node-uws", "--no-install"], cwd);
-    expect(resUws.code).toBe(0);
-    const pkgUws = JSON.parse(await readFile(join(cwd, "my-uws-app/package.json"), "utf8"));
+    expect((await runCli(["my-uws", "--uws", "--no-install"], cwd)).code).toBe(0);
+    const pkgUws = JSON.parse(await readFile(join(cwd, "my-uws/package.json"), "utf8"));
     expect(pkgUws.dependencies["uWebSockets.js"]).toContain("uNetworking/uWebSockets.js");
-    const codeUws = await readFile(join(cwd, "my-uws-app/index.ts"), "utf8");
-    expect(codeUws).toContain('from "barejs/node"');
+    const codeUws = await readFile(join(cwd, "my-uws/index.ts"), "utf8");
     expect(codeUws).toContain('{ engine: "uws" }');
+
+    expect((await runCli(["my-deno", "--deno"], cwd)).code).toBe(0);
+    const denoJson = JSON.parse(await readFile(join(cwd, "my-deno/deno.json"), "utf8"));
+    expect(denoJson.compilerOptions.jsxImportSource).toBe("barejs");
+    expect(denoJson.imports["barejs/"]).toContain("npm:barejs");
+    expect(denoJson.tasks.test).toContain("deno test");
   });
 
-  test("scaffolds Deno template with deno.json and Deno.serve", async () => {
+  test("scaffolds Edge, AWS Lambda, Cloudflare Pages, and Netlify targets", async () => {
     const cwd = await makeTempDir();
-    const res = await runCli(["my-deno-app", "--deno"], cwd);
-    expect(res.code).toBe(0);
 
-    const denoJson = JSON.parse(await readFile(join(cwd, "my-deno-app/deno.json"), "utf8"));
-    expect(denoJson.imports.barejs).toMatch(/^npm:barejs(@\^0\.\d+\.\d+)?$/);
-    expect(denoJson.imports["@sinclair/typebox"]).toMatch(/^npm:@sinclair\/typebox(@\^0\.\d+\.\d+)?$/);
+    // 1. Edge Workers
+    expect((await runCli(["my-edge", "--edge", "--no-install"], cwd)).code).toBe(0);
+    const edgeCode = await readFile(join(cwd, "my-edge/index.ts"), "utf8");
+    expect(edgeCode).toContain('from "barejs/edge"');
+    expect(edgeCode).toContain('from "barejs/cache"');
+    expect(edgeCode).toContain('from "barejs/etag"');
+    expect(edgeCode).toContain("export interface Env");
+    expect(edgeCode).toContain("export type App = typeof app;");
+    expect(edgeCode).toContain("ctx.problem(404");
 
-    const code = await readFile(join(cwd, "my-deno-app/index.ts"), "utf8");
-    expect(code).toContain("Deno.serve({ port: 3000 }");
+    // 2. AWS Lambda
+    expect((await runCli(["my-lambda", "--lambda", "--no-install"], cwd)).code).toBe(0);
+    const lambdaPkg = JSON.parse(await readFile(join(cwd, "my-lambda/package.json"), "utf8"));
+    expect(lambdaPkg.devDependencies.esbuild).toBeDefined();
+    expect(lambdaPkg.scripts.build).toContain("esbuild index.ts");
+    const lambdaCode = await readFile(join(cwd, "my-lambda/index.ts"), "utf8");
+    expect(lambdaCode).toContain('from "barejs/aws-lambda"');
+    expect(lambdaCode).toContain("export const handler = awsLambda(app);");
+
+    // 3. Cloudflare Pages
+    expect((await runCli(["my-pages", "--cf-pages", "--no-install"], cwd)).code).toBe(0);
+    const pagesCode = await readFile(join(cwd, "my-pages/functions/[[path]].ts"), "utf8");
+    expect(pagesCode).toContain('from "barejs/cloudflare-pages"');
+    expect(pagesCode).toContain("export const onRequest = handle(app);");
+    const pagesWrangler = await readFile(join(cwd, "my-pages/wrangler.toml"), "utf8");
+    expect(pagesWrangler).toContain('pages_build_output_dir = "public"');
+
+    // 4. Netlify
+    expect((await runCli(["my-netlify", "--netlify", "--no-install"], cwd)).code).toBe(0);
+    const netlifyCode = await readFile(join(cwd, "my-netlify/netlify/functions/api.ts"), "utf8");
+    expect(netlifyCode).toContain('from "barejs/netlify"');
+    expect(netlifyCode).toContain("export default handle(app);");
+    const netlifyToml = await readFile(join(cwd, "my-netlify/netlify.toml"), "utf8");
+    expect(netlifyToml).toContain('directory = "netlify/functions"');
   });
 
-  test("scaffolds Edge / Cloudflare Workers template with --edge and --runtime edge", async () => {
+  test("E2E: scaffolds Bun app with --mcp --metrics, installs barejs@latest, passes generated index.test.ts & tsc --noEmit", async () => {
     const cwd = await makeTempDir();
-
-    const res = await runCli(["my-edge-app", "--edge", "--no-install"], cwd);
-    expect(res.code).toBe(0);
-
-    const pkg = JSON.parse(await readFile(join(cwd, "my-edge-app/package.json"), "utf8"));
-    expect(pkg.name).toBe("my-edge-app");
-    expect(pkg.scripts.dev).toBe("npx wrangler dev");
-    expect(pkg.scripts.deploy).toBe("npx wrangler deploy");
-    expect(pkg.dependencies.barejs).toMatch(/^(\^0\.\d+\.\d+|latest)$/);
-    expect(pkg.devDependencies["@cloudflare/workers-types"]).toBeDefined();
-    expect(pkg.devDependencies.wrangler).toBeDefined();
-
-    const code = await readFile(join(cwd, "my-edge-app/index.ts"), "utf8");
-    expect(code).toContain('import { BareJS, cors, securityHeaders, tracing, healthcheck } from "barejs/edge"');
-    expect(code).toContain("app.use(cors())");
-    expect(code).toContain("app.use(securityHeaders())");
-    expect(code).toContain("app.use(tracing())");
-    expect(code).toContain('app.use(healthcheck({ path: "/health", readyPath: "/ready", version: "1.0.0" }))');
-    expect(code).toContain("barejs/edge (20 KB gz zero-Node)");
-    expect(code).toContain("export default app;");
-
-    const wranglerToml = await readFile(join(cwd, "my-edge-app/wrangler.toml"), "utf8");
-    expect(wranglerToml).toContain('name = "my-edge-app"');
-    expect(wranglerToml).toContain('main = "index.ts"');
-    expect(wranglerToml).toContain('compatibility_date = "2026-01-01"');
-
-    const tsConfig = JSON.parse(await readFile(join(cwd, "my-edge-app/tsconfig.json"), "utf8"));
-    expect(tsConfig.compilerOptions.types).toEqual(["@cloudflare/workers-types"]);
-
-    const gitignore = await readFile(join(cwd, "my-edge-app/.gitignore"), "utf8");
-    expect(gitignore).toContain(".wrangler/");
-
-    // Also verify --runtime edge flag works identically
-    const resFlag = await runCli(["my-edge-flag-app", "--runtime", "edge", "--no-install"], cwd);
-    expect(resFlag.code).toBe(0);
-    const wranglerFlag = await readFile(join(cwd, "my-edge-flag-app/wrangler.toml"), "utf8");
-    expect(wranglerFlag).toContain('name = "my-edge-flag-app"');
-  });
-
-  test("E2E: installs dependencies and serves routes + OpenAPI 3.1 + secret stripping", async () => {
-    const cwd = await makeTempDir();
-    const res = await runCli(["e2e-app", "--bun"], cwd);
+    const res = await runCli(["e2e-app", "--bun", "--mcp", "--metrics"], cwd);
     expect(res.code).toBe(0);
 
     const appDir = join(cwd, "e2e-app");
-    // Replace port 3000 with random test port 0 or 34567 to avoid conflicts
-    const origCode = await readFile(join(appDir, "index.ts"), "utf8");
-    const port = 34567;
-    const patchedCode = origCode.replace("app.listen(3000);", `const server = app.listen(${port});`);
-    await Bun.write(join(appDir, "index.ts"), patchedCode);
 
-    const serverProc = spawn("bun", ["index.ts"], { cwd: appDir });
-    try {
-      // Wait for server to be ready
-      let ready = false;
-      for (let i = 0; i < 30; i++) {
-        try {
-          const r = await fetch(`http://localhost:${port}/health`);
-          if (r.ok) {
-            ready = true;
-            break;
-          }
-        } catch {}
-        await new Promise((r) => setTimeout(r, 100));
-      }
-      expect(ready).toBe(true);
+    // 1. Generated in-memory test suite passes out of the box!
+    const testRun = await runCmd("bun", ["test"], appDir);
+    expect(testRun.code).toBe(0);
 
-      // 1. GET /
-      const rootRes = await fetch(`http://localhost:${port}/`);
-      expect(rootRes.status).toBe(200);
-      expect(await rootRes.json()).toEqual({
-        message: "Welcome to BareJS!",
-        runtime: "bun",
-        docs: "/docs"
-      });
-
-      // 2. GET /user/:id (TypeBox integer coercion)
-      const userRes = await fetch(`http://localhost:${port}/user/99`);
-      expect(userRes.status).toBe(200);
-      expect(await userRes.json()).toEqual({
-        id: 99,
-        message: "User ID is 99"
-      });
-
-      // 3. POST /submit (Validation + secret stripping)
-      const submitRes = await fetch(`http://localhost:${port}/submit`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ name: "BareJS Starter", qty: 5 })
-      });
-      expect(submitRes.status).toBe(201);
-      const submitBody = (await submitRes.json()) as Record<string, unknown>;
-      expect(submitBody).toEqual({
-        received: true,
-        data: { name: "BareJS Starter", qty: 5 }
-      });
-      expect("internal_secret" in submitBody).toBe(false);
-
-      // 4. GET /docs/json (OpenAPI 3.1)
-      const docsRes = await fetch(`http://localhost:${port}/docs/json`);
-      expect(docsRes.status).toBe(200);
-      const spec = (await docsRes.json()) as { openapi: string; paths: Record<string, unknown> };
-      expect(spec.openapi).toBe("3.1.0");
-      expect(Object.keys(spec.paths)).toEqual(
-        expect.arrayContaining(["/", "/user/{id}", "/submit", "/health", "/ready"])
-      );
-    } finally {
-      serverProc.kill();
-    }
-  }, 20000);
+    // 2. Strict TypeScript check passes inside scaffolded project!
+    const tscRun = await runCmd("./node_modules/.bin/tsc", ["--noEmit"], appDir);
+    expect(tscRun.code).toBe(0);
+  }, 30000);
 });

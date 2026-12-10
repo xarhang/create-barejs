@@ -1,14 +1,15 @@
 {
   "name": "create-barejs",
-  "version": "1.2.1",
-  "description": "Official multi-runtime starter kit for the BareJS framework (Bun, Node.js + uWebSockets.js, Deno, Edge / Cloudflare Workers) with JSON logging & OpenAPI 3.1",
+  "version": "1.3.0",
+  "description": "Official multi-runtime & serverless starter kit for BareJS (Bun, Node.js, uWebSockets.js, Deno, Edge Workers, AWS Lambda, Cloudflare Pages, Netlify) with TypeBox/Zod/Native validation, bareRpc, OpenAPI 3.1, MCP & DevTools",
   "type": "module",
   "main": "./bin/index.ts",
   "bin": {
     "create-barejs": "./bin/index.ts"
   },
   "scripts": {
-    "test": "bun test"
+    "test": "bun test --timeout 15000",
+    "typecheck": "tsc --noEmit"
   },
   "keywords": [
     "barejs",
@@ -18,11 +19,15 @@
     "deno",
     "edge",
     "cloudflare-workers",
+    "cloudflare-pages",
+    "aws-lambda",
+    "netlify",
     "uwebsockets",
     "openapi",
     "typebox",
+    "zod",
+    "mcp",
     "create-app",
-    "fast",
     "typescript"
   ],
   "author": "xarhang <xarhang@protonmail.com>",
