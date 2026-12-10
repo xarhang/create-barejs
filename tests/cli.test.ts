@@ -120,7 +120,8 @@ describe("create-barejs CLI", () => {
     expect(code).toContain("app.use(cors())");
     expect(code).toContain("app.use(securityHeaders())");
     expect(code).toContain("app.use(tracing())");
-    expect(code).toContain('healthcheck({ path: "/health", readyPath: "/ready", version: "1.0.0" }).install(app)');
+    expect(code).toContain('app.use(healthcheck({ path: "/health", readyPath: "/ready", version: "1.0.0" }))');
+    expect(code).toContain("barejs/edge (20 KB gz zero-Node)");
     expect(code).toContain("export default app;");
 
     const wranglerToml = await readFile(join(cwd, "my-edge-app/wrangler.toml"), "utf8");

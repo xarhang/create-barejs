@@ -42,7 +42,7 @@ Options:
   --node                   Shortcut for --runtime node
   --node-uws, --uws        Shortcut for --runtime node-uws (Node.js + uWebSockets.js)
   --deno                   Shortcut for --runtime deno
-  --edge                   Shortcut for --runtime edge (Cloudflare Workers / Edge, 50KB zero-Node)
+  --edge                   Shortcut for --runtime edge (Cloudflare Workers / Edge, 20 KB gz zero-Node)
   --no-install             Skip automatic dependency installation
   -h, --help               Show this help message
 `);
@@ -114,7 +114,7 @@ async function promptRuntime(): Promise<RuntimeTarget> {
   console.log("  2) Node.js (barejs/node — Node >= 20 native HTTP & RFC 6455 WS)");
   console.log("  3) Node.js + uWebSockets.js (barejs/node with Tier 1 uWS fast-path)");
   console.log("  4) Deno (Deno.serve + native Deno.upgradeWebSocket)");
-  console.log("  5) Edge / Cloudflare Workers (barejs/edge — 50KB zero-Node bundle + Wrangler)");
+  console.log("  5) Edge / Cloudflare Workers (barejs/edge — 20 KB gz zero-Node bundle + Wrangler)");
 
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
@@ -141,13 +141,13 @@ const app = new BareJS();
 app.use(cors());
 app.use(securityHeaders());
 app.use(tracing());
-healthcheck({ path: "/health", readyPath: "/ready", version: "1.0.0" }).install(app);
+app.use(healthcheck({ path: "/health", readyPath: "/ready", version: "1.0.0" }));
 
 // Basic GET route
 app.get("/", () => ({
   message: "Welcome to BareJS Edge!",
   runtime: "edge",
-  bundle: "barejs/edge (50KB zero-Node)"
+  bundle: "barejs/edge (20 KB gz zero-Node)"
 }));
 
 // Route with URL parameter
@@ -511,7 +511,7 @@ async function init() {
   }
   console.log(`  ${runCmd}`);
   if (runtime === "edge") {
-    console.log(`\n⚡ Edge Runtime: barejs/edge (50KB zero-Node bundle)`);
+    console.log(`\n⚡ Edge Runtime: barejs/edge (20 KB gz zero-Node bundle)`);
     console.log(`🚀 Deploy:       npm run deploy\n`);
   } else {
     console.log(`\n📘 OpenAPI UI:   http://localhost:3000/docs`);
