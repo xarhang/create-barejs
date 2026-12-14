@@ -19,7 +19,7 @@ function runCmd(cmd: string, args: string[], cwd: string): Promise<{ code: numbe
 
 const runCli = (args: string[], cwd: string) => runCmd("bun", [CLI_PATH, ...args], cwd);
 
-describe("create-barejs CLI (v1.3.0)", () => {
+describe("create-barejs CLI (v1.4.0)", () => {
   let tempDirs: string[] = [];
 
   async function makeTempDir() {
@@ -35,7 +35,7 @@ describe("create-barejs CLI (v1.3.0)", () => {
     tempDirs = [];
   });
 
-  test("prints help with all 8 runtimes, validators, and production kit flags", async () => {
+  test("prints help with all 8 runtimes, validators, AI-Native, and production kit flags", async () => {
     const cwd = await makeTempDir();
     const res = await runCli(["--help"], cwd);
     expect(res.code).toBe(0);
@@ -43,6 +43,7 @@ describe("create-barejs CLI (v1.3.0)", () => {
     expect(res.stdout).toContain("--cloudflare-pages");
     expect(res.stdout).toContain("--netlify");
     expect(res.stdout).toContain("--validator");
+    expect(res.stdout).toContain("--ai");
     expect(res.stdout).toContain("--devtools");
     expect(res.stdout).toContain("--mcp");
     expect(res.stdout).toContain("--metrics");
@@ -128,10 +129,26 @@ describe("create-barejs CLI (v1.3.0)", () => {
     expect(codeUws).toContain('{ engine: "uws" }');
 
     expect((await runCli(["my-deno", "--deno"], cwd)).code).toBe(0);
+    const denoCode = await readFile(join(cwd, "my-deno/index.ts"), "utf8");
+    expect(denoCode).toContain("Deno.serve({ port }, app.fetch);");
     const denoJson = JSON.parse(await readFile(join(cwd, "my-deno/deno.json"), "utf8"));
     expect(denoJson.compilerOptions.jsxImportSource).toBe("barejs");
     expect(denoJson.imports["barejs/"]).toContain("npm:barejs");
     expect(denoJson.tasks.test).toContain("deno test");
+  });
+
+  test("scaffolds --ai starter with barejs/ai, barejs/memory, and MCP memory tools", async () => {
+    const cwd = await makeTempDir();
+    const res = await runCli(["my-ai-app", "--bun", "--ai", "--no-install"], cwd);
+    expect(res.code).toBe(0);
+
+    const code = await readFile(join(cwd, "my-ai-app/index.ts"), "utf8");
+    expect(code).toContain('import { aiDataStream } from "barejs/ai";');
+    expect(code).toContain('import { createMemory, toMcpTools } from "barejs/memory";');
+    expect(code).toContain('import { mcp } from "barejs/mcp";');
+    expect(code).toContain("export const memory = createMemory();");
+    expect(code).toContain('"/ai/chat"');
+    expect(code).toContain("toMcpTools(memory");
   });
 
   test("scaffolds Edge, AWS Lambda, Cloudflare Pages, and Netlify targets", async () => {
@@ -173,9 +190,9 @@ describe("create-barejs CLI (v1.3.0)", () => {
     expect(netlifyToml).toContain('directory = "netlify/functions"');
   });
 
-  test("E2E: scaffolds Bun app with --mcp --metrics, installs barejs@latest, passes generated index.test.ts & tsc --noEmit", async () => {
+  test("E2E: scaffolds Bun app with --ai --metrics, installs barejs@latest, passes generated index.test.ts, AI stream, MCP memory & tsc --noEmit", async () => {
     const cwd = await makeTempDir();
-    const res = await runCli(["e2e-app", "--bun", "--mcp", "--metrics"], cwd);
+    const res = await runCli(["e2e-app", "--bun", "--ai", "--metrics"], cwd);
     expect(res.code).toBe(0);
 
     const appDir = join(cwd, "e2e-app");
@@ -187,5 +204,36 @@ describe("create-barejs CLI (v1.3.0)", () => {
     // 2. Strict TypeScript check passes inside scaffolded project!
     const tscRun = await runCmd("./node_modules/.bin/tsc", ["--noEmit"], appDir);
     expect(tscRun.code).toBe(0);
-  }, 30000);
+
+    // 3. Live smoke of --ai endpoints (POST /ai/chat Data Stream v1 + POST /mcp memory tools)
+    const aiSmoke = await runCmd(
+      "bun",
+      [
+        "-e",
+        `import { app } from "./index.ts";
+const chatRes = await app.request("/ai/chat", {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ prompt: "hello" })
+});
+if (chatRes.status !== 200) throw new Error("chat status " + chatRes.status);
+if (chatRes.headers.get("x-vercel-ai-data-stream") !== "v1") throw new Error("missing vercel header");
+const streamText = await chatRes.text();
+if (!streamText.includes('0:"Echo: hello"')) throw new Error("bad stream: " + streamText);
+
+const mcpRes = await app.request("/mcp", {
+  method: "POST",
+  headers: { "content-type": "application/json", "accept": "application/json, text/event-stream" },
+  body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} })
+});
+if (mcpRes.status !== 200) throw new Error("mcp status " + mcpRes.status);
+const mcpBody = await mcpRes.text();
+if (!mcpBody.includes("memory_save")) throw new Error("missing memory_save tool: " + mcpBody);
+console.log("AI_E2E_OK");`
+      ],
+      appDir
+    );
+    expect(aiSmoke.code).toBe(0);
+    expect(aiSmoke.stdout).toContain("AI_E2E_OK");
+  }, 45000);
 });

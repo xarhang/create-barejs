@@ -23,7 +23,8 @@ bun create barejs my-lambda-app --aws-lambda
 bun create barejs my-pages-app --cloudflare-pages
 bun create barejs my-netlify-app --netlify
 
-# Choose validator + optional production kit subpaths:
+# Choose validator + optional AI-Native & production kit subpaths:
+bun create barejs my-ai-api --bun --ai --metrics
 bun create barejs my-api --bun --zod --devtools --mcp --metrics
 bun create barejs my-zero-dep-api --bun --native
 ```
@@ -37,8 +38,8 @@ bun create barejs my-zero-dep-api --bun --native
 | `--bun` | Bun native (`Bun.serve({ routes })` + JIT) |
 | `--node` | Node.js `>= 20` (`barejs/node` native HTTP & RFC 6455 WS) |
 | `--node-uws`, `--uws` | Node.js + `uWebSockets.js` Tier 1 fast-path |
-| `--deno` | Deno 2 (`Deno.serve` + `deno.json` with `barejs/` subpath map & JSX) |
-| `--edge` | Cloudflare Workers (`barejs/edge` 20 KB gz zero-Node + `wrangler.toml`) |
+| `--deno` | Deno 2 (`Deno.serve({ port }, app.fetch)` + `deno.json` with `barejs/` subpath map & JSX) |
+| `--edge` | Cloudflare Workers (`barejs/edge` 20.4 KB gz zero-Node + `wrangler.toml`) |
 | `--aws-lambda`, `--lambda` | AWS Lambda (`barejs/aws-lambda` + `esbuild` bundle script) |
 | `--cloudflare-pages`, `--cf-pages` | Cloudflare Pages Functions (`functions/[[path]].ts` + `barejs/cloudflare-pages`) |
 | `--netlify` | Netlify Functions v2 (`netlify/functions/api.ts` + `barejs/netlify` + `netlify.toml`) |
@@ -48,6 +49,7 @@ bun create barejs my-zero-dep-api --bun --native
 | :--- | :--- |
 | `-v, --validator <engine>` | `typebox` (default), `zod`, or `native` (zero extra deps) |
 | `--typebox` / `--zod` / `--native` | Shortcuts for `--validator` |
+| `--ai` | AI-Native starter: `barejs/ai` (`aiDataStream` at `POST /ai/chat`) + `barejs/memory` (`createMemory`/`toMcpTools`) mounted on `barejs/mcp` (`/mcp`) |
 | `--devtools` | Mount `barejs/devtools` live inspector UI at `/__bare` (auto-disabled in production) |
 | `--mcp` | Mount `barejs/mcp` Streamable HTTP MCP server at `/mcp` (auto-discovers routes) |
 | `--metrics` | Mount `barejs/metrics` Prometheus endpoint at `/metrics` |
@@ -56,10 +58,11 @@ bun create barejs my-zero-dep-api --bun --native
 
 ## What's Generated?
 
-- **Chained `export const app` & `export type App = typeof app`**: Ready for end-to-end typed `bareRpc<App>` / `bareClient<App>` inference.
+- **Chained `export const app` & `export type App = typeof app`**: Ready for end-to-end typed `bareRpc<App>` / `bareClient<App>` inference (including the `3.5 KB gz` browser-only `barejs/client` subpath).
+- **AI-Native Option (`--ai`)**: Scaffolds a Vercel AI SDK Data Stream v1 endpoint (`POST /ai/chat` via `barejs/ai`) plus tenant-isolated Agent Memory tools (`barejs/memory`) exposed over Streamable HTTP MCP (`/mcp` via `barejs/mcp`).
 - **Security & Observability**: `securityHeaders()` (OWASP defaults), `cors()`, W3C `tracing()`, structured JSON logging (`useLog({ format: "json" })`), `healthcheck()` (`/health`, `/ready`), and OpenAPI 3.1 + Scalar UI (`/docs`).
 - **Modern BareJS Patterns**: Regex-constrained params (`/users/:id{[0-9]+}`), per-status `response` schemas (`200`/`404` & `201`) with automatic secret stripping, RFC 9457 `ctx.problem(404, ...)`, and main-entry guards (`import.meta.main` / `fileURLToPath`) with `PORT` env support.
-- **Edge Targets (`edge`, `cloudflare-pages`, `netlify`)**: `barejs/edge` (`20 KB gz` zero-Node), `barejs/cache`, `barejs/etag`, `interface Env`, and `ctx.problem(404, ...)`.
+- **Edge Targets (`edge`, `cloudflare-pages`, `netlify`)**: `barejs/edge` (`20.4 KB gz` zero-Node), `barejs/cache`, `barejs/etag`, `interface Env`, and `ctx.problem(404, ...)`.
 - **In-Memory Tests (`index.test.ts`)**: Generated test suite using `app.request()` and `bareRpc(app)` (or `app.fetch()` on Edge).
 - **JSX & Strict TypeScript**: Pre-configured `"jsxImportSource": "barejs"` in `tsconfig.json` and `deno.json`, plus `test` and `typecheck` scripts.
 

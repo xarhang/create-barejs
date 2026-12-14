@@ -38,6 +38,7 @@ interface CliOptions {
   devtools: boolean;
   mcp: boolean;
   metrics: boolean;
+  ai: boolean;
   noInstall: boolean;
   help: boolean;
 }
@@ -77,7 +78,7 @@ Runtime Targets (8):
   --node                      Shortcut for --runtime node (Node.js >= 20)
   --node-uws, --uws           Shortcut for --runtime node-uws (Node.js + uWebSockets.js)
   --deno                      Shortcut for --runtime deno (Deno 2)
-  --edge                      Shortcut for --runtime edge (Cloudflare Workers, 20 KB gz)
+  --edge                      Shortcut for --runtime edge (Cloudflare Workers, 20.4 KB gz)
   --aws-lambda, --lambda      Shortcut for --runtime aws-lambda (barejs/aws-lambda + esbuild)
   --cloudflare-pages, --cf-pages  Shortcut for --runtime cloudflare-pages (functions/[[path]].ts)
   --netlify                   Shortcut for --runtime netlify (netlify/functions/api.ts)
@@ -88,10 +89,11 @@ Validator Options:
   --zod                       Use Zod (zod)
   --native                    Use BareJS built-in zero-dep JSON Schema (native)
 
-Production Kit Subpaths (BareJS server & Lambda targets):
+Production & AI-Native Kit Subpaths (BareJS server & Lambda targets):
   --devtools                  Mount barejs/devtools live inspector UI at /__bare
   --mcp                       Mount barejs/mcp Streamable HTTP MCP server at /mcp
   --metrics                   Mount barejs/metrics Prometheus endpoint at /metrics
+  --ai                        Add AI-Native kit (barejs/ai Data Stream v1 + barejs/memory + MCP tools)
 
 General Options:
   --no-install                Skip automatic dependency installation
@@ -106,6 +108,7 @@ function parseArgs(argv: string[]): CliOptions {
   let devtools = false;
   let mcp = false;
   let metrics = false;
+  let ai = false;
   let noInstall = false;
   let help = false;
 
@@ -145,6 +148,8 @@ function parseArgs(argv: string[]): CliOptions {
       mcp = true;
     } else if (arg === "--metrics") {
       metrics = true;
+    } else if (arg === "--ai") {
+      ai = true;
     } else if (arg === "-r" || arg === "--runtime") {
       const val = argv[++i]?.trim().toLowerCase() as RuntimeTarget | undefined;
       if (!val || !VALID_RUNTIMES.includes(val)) {
@@ -183,7 +188,7 @@ function parseArgs(argv: string[]): CliOptions {
     }
   }
 
-  return { projectName, runtime, validator, devtools, mcp, metrics, noInstall, help };
+  return { projectName, runtime, validator, devtools, mcp, metrics, ai, noInstall, help };
 }
 
 async function promptRuntime(): Promise<RuntimeTarget> {
@@ -196,7 +201,7 @@ async function promptRuntime(): Promise<RuntimeTarget> {
   console.log("  2) Node.js (barejs/node — Node >= 20 native HTTP & RFC 6455 WS)");
   console.log("  3) Node.js + uWebSockets.js (barejs/node with Tier 1 uWS fast-path)");
   console.log("  4) Deno (Deno.serve + native Deno.upgradeWebSocket)");
-  console.log("  5) Edge / Cloudflare Workers (barejs/edge — 20 KB gz zero-Node + Wrangler)");
+  console.log("  5) Edge / Cloudflare Workers (barejs/edge — 20.4 KB gz zero-Node + Wrangler)");
   console.log("  6) AWS Lambda (barejs/aws-lambda + esbuild bundle)");
   console.log("  7) Cloudflare Pages Functions (barejs/cloudflare-pages + functions/[[path]].ts)");
   console.log("  8) Netlify Functions v2 (barejs/netlify + netlify/functions/api.ts)");
@@ -253,7 +258,7 @@ export const app = new BareJS<Env>()
   .get("/", cache({ cacheControl: "public, max-age=60" }), (ctx) => ({
     message: "Welcome to BareJS Edge!",
     runtime: ${JSON.stringify(runtime)},
-    bundle: "barejs/edge (20 KB gz zero-Node)",
+    bundle: "barejs/edge (20.4 KB gz zero-Node)",
     env: ctx.env?.APP_ENV ?? "development"
   }))
   .get("/users/:id{[0-9]+}", (ctx) => {
@@ -409,7 +414,7 @@ function buildSchemaSnippets(validator: ValidatorTarget) {
 function buildServerStarterCode(
   pkgName: string,
   runtime: "bun" | "node" | "node-uws" | "deno" | "aws-lambda",
-  opts: Pick<CliOptions, "validator" | "devtools" | "mcp" | "metrics">
+  opts: Pick<CliOptions, "validator" | "devtools" | "mcp" | "metrics" | "ai">
 ): string {
   const isNode = runtime === "node" || runtime === "node-uws";
   const isUws = runtime === "node-uws";
@@ -428,7 +433,11 @@ function buildServerStarterCode(
   if (isLambda) extraImports.push(`import { awsLambda } from "barejs/aws-lambda";`);
   if (opts.devtools) extraImports.push(`import { devtools } from "barejs/devtools";`);
   if (opts.metrics) extraImports.push(`import { metrics } from "barejs/metrics";`);
-  if (opts.mcp) extraImports.push(`import { mcp } from "barejs/mcp";`);
+  if (opts.mcp || opts.ai) extraImports.push(`import { mcp } from "barejs/mcp";`);
+  if (opts.ai) {
+    extraImports.push(`import { aiDataStream } from "barejs/ai";`);
+    extraImports.push(`import { createMemory, toMcpTools } from "barejs/memory";`);
+  }
 
   const preRoutePlugins: string[] = [
     `securityHeaders()`,
@@ -439,7 +448,14 @@ function buildServerStarterCode(
   if (opts.devtools) preRoutePlugins.push(`devtools({ path: "/__bare" })`);
   if (opts.metrics) preRoutePlugins.push(`metrics("/metrics")`);
 
-  const postRouteMcp = opts.mcp
+  const aiSetup = opts.ai ? `export const memory = createMemory();\n\n` : "";
+  const aiRoute = opts.ai
+    ? `\n  .post("/ai/chat", async (ctx) => {\n    const payload = (await ctx.jsonBody().catch(() => ({}))) as { prompt?: string };\n    const prompt = String(payload?.prompt ?? "Hello from BareJS AI!");\n    return aiDataStream((emit) => {\n      emit.text(\`Echo: \${prompt}\`);\n      emit.finish({ finishReason: "stop" });\n    });\n  })`
+    : "";
+
+  const postRouteMcp = opts.ai
+    ? `\n  // Mount MCP after routes with tenant-isolated Agent Memory tools (barejs/memory)\n  .use(\n    mcp({\n      path: "/mcp",\n      name: ${JSON.stringify(`${pkgName}-mcp`)},\n      tools: toMcpTools(memory, (ctx) => ({\n        tenantId: ctx.req.headers.get("x-tenant") ?? "default",\n        userId: ctx.req.headers.get("x-user") ?? "anonymous"\n      }))\n    })\n  )`
+    : opts.mcp
     ? `\n  // Mount MCP after routes so it auto-discovers every registered endpoint\n  .use(mcp({ path: "/mcp", name: ${JSON.stringify(`${pkgName}-mcp`)} }))`
     : "";
 
@@ -449,7 +465,7 @@ function buildServerStarterCode(
   } else if (isDeno) {
     entryBlock = `if (import.meta.main) {
   const port = Number(Deno.env.get("PORT") ?? 3000);
-  Deno.serve({ port }, (req, info) => app.fetch(req, info.remoteAddr.hostname));
+  Deno.serve({ port }, app.fetch);
   console.log(\`🔥 BareJS (Deno) running on http://localhost:\${port} (Docs: http://localhost:\${port}/docs)\`);
 }\n`;
   } else if (isNode) {
@@ -472,7 +488,7 @@ function buildServerStarterCode(
 
   return `import { BareJS${schemas.coreImport}, cors, tracing, healthcheck, securityHeaders } from "${importPkg}";
 ${extraImports.length ? extraImports.join("\n") + "\n" : ""}
-export const app = new BareJS()
+${aiSetup}export const app = new BareJS()
   .useLog({ format: "json" })
   .use(
     ${preRoutePlugins.join(",\n    ")}
@@ -535,7 +551,7 @@ export const app = new BareJS()
         internal_secret: "stripped-by-response-schema"
       };
     }
-  )${postRouteMcp};
+  )${aiRoute}${postRouteMcp};
 
 export type App = typeof app;
 
@@ -994,7 +1010,8 @@ async function init() {
       validator: parsed.validator,
       devtools: parsed.devtools,
       mcp: parsed.mcp,
-      metrics: parsed.metrics
+      metrics: parsed.metrics,
+      ai: parsed.ai
     });
     await writeFile(join(root, "index.ts"), serverCode, "utf8");
   }
@@ -1049,7 +1066,7 @@ async function init() {
   }
   console.log(`  ${runCmd}`);
   if (isEdge) {
-    console.log(`\n⚡ Edge Runtime: barejs/edge (20 KB gz zero-Node bundle)`);
+    console.log(`\n⚡ Edge Runtime: barejs/edge (20.4 KB gz zero-Node bundle)`);
     console.log(`🚀 Deploy:       npm run deploy`);
   } else if (runtime === "aws-lambda") {
     console.log(`\n☁️  AWS Lambda:  handler exported from index.ts (bundle via npm run build)`);
@@ -1057,7 +1074,8 @@ async function init() {
     console.log(`\n📘 OpenAPI UI:   http://localhost:3000/docs`);
     console.log(`📄 OpenAPI JSON: http://localhost:3000/docs/json`);
     if (parsed.devtools) console.log(`🛠️  DevTools UI:  http://localhost:3000/__bare`);
-    if (parsed.mcp) console.log(`🤖 MCP Server:   http://localhost:3000/mcp`);
+    if (parsed.ai) console.log(`✨ AI Stream:    POST http://localhost:3000/ai/chat (Vercel Data Stream v1)`);
+    if (parsed.mcp || parsed.ai) console.log(`🤖 MCP Server:   http://localhost:3000/mcp`);
     if (parsed.metrics) console.log(`📊 Metrics:      http://localhost:3000/metrics`);
   }
   console.log(`🤖 AI Skill:     bunx skills add xarhang/bareJS\n`);
