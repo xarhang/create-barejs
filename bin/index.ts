@@ -810,6 +810,7 @@ function buildPackageJson(
       type: "module",
       scripts: {
         dev: "npx tsx watch index.ts",
+        routes: "node --import tsx index.ts --routes",
         start: "node --import tsx index.ts",
         test: "node --import tsx --test index.test.ts",
         typecheck: "tsc --noEmit"
@@ -829,6 +830,7 @@ function buildPackageJson(
     type: "module",
     scripts: {
       dev: "bun --watch index.ts",
+      routes: "bun index.ts --routes",
       build: "bun build ./index.ts --outdir ./dist --target bun",
       start: "bun ./dist/index.js",
       test: "bun test",
@@ -869,6 +871,7 @@ function buildDenoJson(
     },
     tasks: {
       dev: "deno run --allow-net --allow-env --allow-read --watch index.ts",
+      routes: "deno run --allow-net --allow-env --allow-read index.ts --routes",
       start: "deno run --allow-net --allow-env --allow-read index.ts",
       test: "deno test --allow-net --allow-env --allow-read"
     },
