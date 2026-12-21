@@ -19,7 +19,7 @@ function runCmd(cmd: string, args: string[], cwd: string): Promise<{ code: numbe
 
 const runCli = (args: string[], cwd: string) => runCmd("bun", [CLI_PATH, ...args], cwd);
 
-describe("create-barejs CLI (v1.4.0)", () => {
+describe("create-barejs CLI (v1.5.0)", () => {
   let tempDirs: string[] = [];
 
   async function makeTempDir() {

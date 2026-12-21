@@ -1,6 +1,6 @@
 {
   "name": "create-barejs",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Official multi-runtime, serverless & AI-native starter kit for BareJS (Bun, Node.js, uWebSockets.js, Deno, Edge Workers, AWS Lambda, Cloudflare Pages, Netlify) with TypeBox/Zod/Native, bareRpc, OpenAPI 3.1, MCP, Agent Memory, Vercel AI Data Stream & DevTools",
   "type": "module",
   "main": "./bin/index.ts",
