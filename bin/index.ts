@@ -739,6 +739,7 @@ function buildPackageJson(
       type: "module",
       scripts: {
         dev: devScript,
+        routes: "bun -e \"import { app } from './index.ts'; for (const r of app.listRoutes()) console.log(r.method.padEnd(7), r.path)\"",
         deploy: deployScript,
         test: "bun test",
         typecheck: "tsc --noEmit"
@@ -761,6 +762,7 @@ function buildPackageJson(
       type: "module",
       scripts: {
         dev: "npx netlify dev",
+        routes: "bun -e \"import { app } from './index.ts'; for (const r of app.listRoutes()) console.log(r.method.padEnd(7), r.path)\"",
         deploy: "npx netlify deploy --prod",
         test: "bun test",
         typecheck: "tsc --noEmit"
