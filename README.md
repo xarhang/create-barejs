@@ -29,7 +29,7 @@ bun create barejs my-api --bun --zod --devtools --mcp --metrics
 bun create barejs my-zero-dep-api --bun --native
 ```
 
-Every scaffolded project includes `npm run routes` (prints the registered route table) and, in dev, 404 responses carry a `hint` ("did you mean …") — requires `barejs@^0.3.5`.
+Every scaffolded project includes `AGENTS.md` (AI coding-agent instructions pointing to `node_modules/barejs/llms.txt` & `SKILL.md`), a `routes` script across all 8 runtimes (prints registered routes & diagnostics without starting a server), and dev-mode 404 `hint` ("did you mean …") — requires `barejs@^0.3.6`.
 
 ## CLI Options
 

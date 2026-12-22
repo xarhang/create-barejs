@@ -78,7 +78,7 @@ Runtime Targets (8):
   --node                      Shortcut for --runtime node (Node.js >= 20)
   --node-uws, --uws           Shortcut for --runtime node-uws (Node.js + uWebSockets.js)
   --deno                      Shortcut for --runtime deno (Deno 2)
-  --edge                      Shortcut for --runtime edge (Cloudflare Workers, 20.4 KB gz)
+  --edge                      Shortcut for --runtime edge (Cloudflare Workers, zero-Node bundle)
   --aws-lambda, --lambda      Shortcut for --runtime aws-lambda (barejs/aws-lambda + esbuild)
   --cloudflare-pages, --cf-pages  Shortcut for --runtime cloudflare-pages (functions/[[path]].ts)
   --netlify                   Shortcut for --runtime netlify (netlify/functions/api.ts)
@@ -201,7 +201,7 @@ async function promptRuntime(): Promise<RuntimeTarget> {
   console.log("  2) Node.js (barejs/node — Node >= 20 native HTTP & RFC 6455 WS)");
   console.log("  3) Node.js + uWebSockets.js (barejs/node with Tier 1 uWS fast-path)");
   console.log("  4) Deno (Deno.serve + native Deno.upgradeWebSocket)");
-  console.log("  5) Edge / Cloudflare Workers (barejs/edge — 20.4 KB gz zero-Node + Wrangler)");
+  console.log("  5) Edge / Cloudflare Workers (barejs/edge — zero-Node bundle + Wrangler)");
   console.log("  6) AWS Lambda (barejs/aws-lambda + esbuild bundle)");
   console.log("  7) Cloudflare Pages Functions (barejs/cloudflare-pages + functions/[[path]].ts)");
   console.log("  8) Netlify Functions v2 (barejs/netlify + netlify/functions/api.ts)");
@@ -258,7 +258,7 @@ export const app = new BareJS<Env>()
   .get("/", cache({ cacheControl: "public, max-age=60" }), (ctx) => ({
     message: "Welcome to BareJS Edge!",
     runtime: ${JSON.stringify(runtime)},
-    bundle: "barejs/edge (20.4 KB gz zero-Node)",
+    bundle: "barejs/edge (zero-Node bundle)",
     env: ctx.env?.APP_ENV ?? "development"
   }))
   .get("/users/:id{[0-9]+}", (ctx) => {
@@ -733,13 +733,14 @@ function buildPackageJson(
   if (runtime === "edge" || runtime === "cloudflare-pages") {
     const devScript = runtime === "cloudflare-pages" ? "npx wrangler pages dev" : "npx wrangler dev";
     const deployScript = runtime === "cloudflare-pages" ? "npx wrangler pages deploy public" : "npx wrangler deploy";
+    const entryPath = runtime === "cloudflare-pages" ? "./functions/[[path]].ts" : "./index.ts";
     return {
       name: pkgName,
       version: "1.0.0",
       type: "module",
       scripts: {
         dev: devScript,
-        routes: "bun -e \"import { app } from './index.ts'; for (const r of app.listRoutes()) console.log(r.method.padEnd(7), r.path)\"",
+        routes: `bun -e "import { app } from '${entryPath}'; for (const r of app.listRoutes()) console.log(r.method.padEnd(7), r.path); for (const w of app.findRouteIssues()) console.warn('⚠', w)"`,
         deploy: deployScript,
         test: "bun test",
         typecheck: "tsc --noEmit"
@@ -762,7 +763,7 @@ function buildPackageJson(
       type: "module",
       scripts: {
         dev: "npx netlify dev",
-        routes: "bun -e \"import { app } from './index.ts'; for (const r of app.listRoutes()) console.log(r.method.padEnd(7), r.path)\"",
+        routes: "bun -e \"import { app } from './netlify/functions/api.ts'; for (const r of app.listRoutes()) console.log(r.method.padEnd(7), r.path); for (const w of app.findRouteIssues()) console.warn('⚠', w)\"",
         deploy: "npx netlify deploy --prod",
         test: "bun test",
         typecheck: "tsc --noEmit"
@@ -782,6 +783,7 @@ function buildPackageJson(
       version: "1.0.0",
       type: "module",
       scripts: {
+        routes: "bun -e \"import { app } from './index.ts'; for (const r of app.listRoutes()) console.log(r.method.padEnd(7), r.path); for (const w of app.findRouteIssues()) console.warn('⚠', w)\"",
         build: "esbuild index.ts --bundle --platform=node --target=node22 --format=esm --outfile=dist/index.mjs",
         test: "bun test",
         typecheck: "tsc --noEmit"
@@ -849,6 +851,37 @@ function buildPackageJson(
   };
 }
 
+function buildAgentsMd(pkgName: string, runtime: RuntimeTarget): string {
+  const docsRef =
+    runtime === "deno"
+      ? "https://xarhang.github.io/bareJS/llms.txt (and https://xarhang.github.io/bareJS/llms-full.txt)"
+      : "`node_modules/barejs/llms.txt` and `node_modules/barejs/skills/barejs/SKILL.md`";
+  const cmds =
+    runtime === "deno"
+      ? "- Inspect routes: `deno task routes`\n- Test: `deno task test`"
+      : runtime === "bun"
+      ? "- Inspect routes: `bun run routes`\n- Test: `bun test`\n- Typecheck: `bun run typecheck`"
+      : runtime === "aws-lambda"
+      ? "- Inspect routes: `npm run routes`\n- Build: `npm run build`\n- Test: `npm test`\n- Typecheck: `npm run typecheck`"
+      : "- Inspect routes: `npm run routes`\n- Test: `npm test`\n- Typecheck: `npm run typecheck`";
+  return `# AGENTS.md — ${pkgName}
+
+This project uses **BareJS** (runtime: \`${runtime}\`). Before writing or editing routes, read:
+- ${docsRef}
+
+## Verify Changes
+${cmds}
+
+## Key BareJS Rules
+- Use \`ctx.status(code).json(data)\` (single argument to \`ctx.json\`), or \`ctx.status(code); return data;\` for response-schema secret stripping.
+- Use \`app.group(prefix, ...middlewares, (g) => ...)\` instead of \`app.use('/api/*', mw)\`.
+- Mount \`healthcheck()\` via \`app.use(healthcheck())\` (it returns a BarePlugin, not a route handler).
+- Use \`basicAuth({ user, pass })\`, not \`{ username, password }\`.
+- Use \`app.macro({ name: { beforeHandle?, resolve? } })\` (single object map), not 2-arg \`app.macro('name', ...)\`.
+- Use \`app.setNotFound(() => ({ status: 404, message: 'Not Found' }))\` (zero-argument handler on BareJS).
+`;
+}
+
 function buildDenoJson(
   bareVersion: string,
   validator: ValidatorTarget,
@@ -873,7 +906,7 @@ function buildDenoJson(
     },
     tasks: {
       dev: "deno run --allow-net --allow-env --allow-read --watch index.ts",
-      routes: "deno run --allow-net --allow-env --allow-read index.ts --routes",
+      routes: "deno eval \"import { app } from './index.ts'; for (const r of app.listRoutes()) console.log(r.method.padEnd(7), r.path); for (const w of app.findRouteIssues()) console.warn('⚠', w)\"",
       start: "deno run --allow-net --allow-env --allow-read index.ts",
       test: "deno test --allow-net --allow-env --allow-read"
     },
@@ -1023,6 +1056,7 @@ async function init() {
 
   await writeFile(join(root, "index.test.ts"), buildStarterTest(runtime), "utf8");
   await writeFile(join(root, ".gitignore"), "node_modules/\ndist/\n.env\n.wrangler/\n.netlify/\n", "utf8");
+  await writeFile(join(root, "AGENTS.md"), buildAgentsMd(pkgName, runtime), "utf8");
 
   if (runtime === "deno") {
     const denoJson = buildDenoJson(bareVersion, parsed.validator, typeboxVersion, zodVersion);
@@ -1071,7 +1105,7 @@ async function init() {
   }
   console.log(`  ${runCmd}`);
   if (isEdge) {
-    console.log(`\n⚡ Edge Runtime: barejs/edge (20.4 KB gz zero-Node bundle)`);
+    console.log(`\n⚡ Edge Runtime: barejs/edge (zero-Node bundle)`);
     console.log(`🚀 Deploy:       npm run deploy`);
   } else if (runtime === "aws-lambda") {
     console.log(`\n☁️  AWS Lambda:  handler exported from index.ts (bundle via npm run build)`);

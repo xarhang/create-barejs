@@ -19,7 +19,7 @@ function runCmd(cmd: string, args: string[], cwd: string): Promise<{ code: numbe
 
 const runCli = (args: string[], cwd: string) => runCmd("bun", [CLI_PATH, ...args], cwd);
 
-describe("create-barejs CLI (v1.5.0)", () => {
+describe("create-barejs CLI (v1.6.0)", () => {
   let tempDirs: string[] = [];
 
   async function makeTempDir() {
@@ -69,6 +69,7 @@ describe("create-barejs CLI (v1.5.0)", () => {
     const pkg = JSON.parse(await readFile(join(cwd, "my-bun-app/package.json"), "utf8"));
     expect(pkg.scripts.test).toBe("bun test");
     expect(pkg.scripts.typecheck).toBe("tsc --noEmit");
+    expect(pkg.scripts.routes).toBe("bun index.ts --routes");
     expect(pkg.devDependencies.typescript).toBeDefined();
 
     const tsConfig = JSON.parse(await readFile(join(cwd, "my-bun-app/tsconfig.json"), "utf8"));
@@ -92,6 +93,11 @@ describe("create-barejs CLI (v1.5.0)", () => {
 
     const gitignore = await readFile(join(cwd, "my-bun-app/.gitignore"), "utf8");
     expect(gitignore).toContain(".netlify/");
+
+    const agentsMd = await readFile(join(cwd, "my-bun-app/AGENTS.md"), "utf8");
+    expect(agentsMd).toContain("node_modules/barejs/llms.txt");
+    expect(agentsMd).toContain("node_modules/barejs/skills/barejs/SKILL.md");
+    expect(agentsMd).toContain("bun run routes");
   });
 
   test("supports --zod and --native validators with exact dependencies", async () => {
@@ -118,6 +124,8 @@ describe("create-barejs CLI (v1.5.0)", () => {
     const cwd = await makeTempDir();
 
     expect((await runCli(["my-node", "--node", "--no-install"], cwd)).code).toBe(0);
+    const pkgNode = JSON.parse(await readFile(join(cwd, "my-node/package.json"), "utf8"));
+    expect(pkgNode.scripts.routes).toBe("node --import tsx index.ts --routes");
     const codeNode = await readFile(join(cwd, "my-node/index.ts"), "utf8");
     expect(codeNode).toContain('from "barejs/node"');
     expect(codeNode).toContain("fileURLToPath(import.meta.url)");
@@ -135,6 +143,11 @@ describe("create-barejs CLI (v1.5.0)", () => {
     expect(denoJson.compilerOptions.jsxImportSource).toBe("barejs");
     expect(denoJson.imports["barejs/"]).toContain("npm:barejs");
     expect(denoJson.tasks.test).toContain("deno test");
+    expect(denoJson.tasks.routes).toContain("deno eval");
+    expect(denoJson.tasks.routes).toContain("./index.ts");
+    const denoAgents = await readFile(join(cwd, "my-deno/AGENTS.md"), "utf8");
+    expect(denoAgents).toContain("https://xarhang.github.io/bareJS/llms.txt");
+    expect(denoAgents).toContain("deno task routes");
   });
 
   test("scaffolds --ai starter with barejs/ai, barejs/memory, and MCP memory tools", async () => {
@@ -156,6 +169,9 @@ describe("create-barejs CLI (v1.5.0)", () => {
 
     // 1. Edge Workers
     expect((await runCli(["my-edge", "--edge", "--no-install"], cwd)).code).toBe(0);
+    const edgePkg = JSON.parse(await readFile(join(cwd, "my-edge/package.json"), "utf8"));
+    expect(edgePkg.scripts.routes).toContain("./index.ts");
+    expect(edgePkg.scripts.routes).toContain("findRouteIssues()");
     const edgeCode = await readFile(join(cwd, "my-edge/index.ts"), "utf8");
     expect(edgeCode).toContain('from "barejs/edge"');
     expect(edgeCode).toContain('from "barejs/cache"');
@@ -169,12 +185,17 @@ describe("create-barejs CLI (v1.5.0)", () => {
     const lambdaPkg = JSON.parse(await readFile(join(cwd, "my-lambda/package.json"), "utf8"));
     expect(lambdaPkg.devDependencies.esbuild).toBeDefined();
     expect(lambdaPkg.scripts.build).toContain("esbuild index.ts");
+    expect(lambdaPkg.scripts.routes).toContain("./index.ts");
+    expect(lambdaPkg.scripts.routes).toContain("findRouteIssues()");
     const lambdaCode = await readFile(join(cwd, "my-lambda/index.ts"), "utf8");
     expect(lambdaCode).toContain('from "barejs/aws-lambda"');
     expect(lambdaCode).toContain("export const handler = awsLambda(app);");
 
     // 3. Cloudflare Pages
     expect((await runCli(["my-pages", "--cf-pages", "--no-install"], cwd)).code).toBe(0);
+    const pagesPkg = JSON.parse(await readFile(join(cwd, "my-pages/package.json"), "utf8"));
+    expect(pagesPkg.scripts.routes).toContain("./functions/[[path]].ts");
+    expect(pagesPkg.scripts.routes).toContain("findRouteIssues()");
     const pagesCode = await readFile(join(cwd, "my-pages/functions/[[path]].ts"), "utf8");
     expect(pagesCode).toContain('from "barejs/cloudflare-pages"');
     expect(pagesCode).toContain("export const onRequest = handle(app);");
@@ -183,6 +204,9 @@ describe("create-barejs CLI (v1.5.0)", () => {
 
     // 4. Netlify
     expect((await runCli(["my-netlify", "--netlify", "--no-install"], cwd)).code).toBe(0);
+    const netlifyPkg = JSON.parse(await readFile(join(cwd, "my-netlify/package.json"), "utf8"));
+    expect(netlifyPkg.scripts.routes).toContain("./netlify/functions/api.ts");
+    expect(netlifyPkg.scripts.routes).toContain("findRouteIssues()");
     const netlifyCode = await readFile(join(cwd, "my-netlify/netlify/functions/api.ts"), "utf8");
     expect(netlifyCode).toContain('from "barejs/netlify"');
     expect(netlifyCode).toContain("export default handle(app);");
