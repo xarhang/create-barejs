@@ -97,6 +97,7 @@ describe("create-barejs CLI (v1.6.0)", () => {
     const agentsMd = await readFile(join(cwd, "my-bun-app/AGENTS.md"), "utf8");
     expect(agentsMd).toContain("node_modules/barejs/llms.txt");
     expect(agentsMd).toContain("node_modules/barejs/skills/barejs/SKILL.md");
+    expect(agentsMd).toContain("/xarhang/barejs");
     expect(agentsMd).toContain("bun run routes");
   });
 
@@ -147,6 +148,7 @@ describe("create-barejs CLI (v1.6.0)", () => {
     expect(denoJson.tasks.routes).toContain("./index.ts");
     const denoAgents = await readFile(join(cwd, "my-deno/AGENTS.md"), "utf8");
     expect(denoAgents).toContain("https://xarhang.github.io/bareJS/llms.txt");
+    expect(denoAgents).toContain("/xarhang/barejs");
     expect(denoAgents).toContain("deno task routes");
   });
 

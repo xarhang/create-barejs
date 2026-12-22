@@ -868,6 +868,7 @@ function buildAgentsMd(pkgName: string, runtime: RuntimeTarget): string {
 
 This project uses **BareJS** (runtime: \`${runtime}\`). Before writing or editing routes, read:
 - ${docsRef}
+- Context7 MCP library ID: \`/xarhang/barejs\` (https://context7.com/xarhang/barejs)
 
 ## Verify Changes
 ${cmds}
