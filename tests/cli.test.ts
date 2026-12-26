@@ -99,6 +99,19 @@ describe("create-barejs CLI", () => {
     expect(agentsMd).toContain("node_modules/barejs/skills/barejs/SKILL.md");
     expect(agentsMd).toContain("/xarhang/barejs");
     expect(agentsMd).toContain("bun run routes");
+    expect(agentsMd).toContain("stripUnknown: true");
+  });
+
+  test("AGENTS.md of the edge templates names only what barejs/edge has", async () => {
+    const cwd = await makeTempDir();
+    for (const target of ["edge", "cloudflare-pages", "netlify"]) {
+      expect((await runCli([target, `--${target}`, "--no-install"], cwd)).code).toBe(0);
+      const agentsMd = await readFile(join(cwd, target, "AGENTS.md"), "utf8");
+      expect(agentsMd).toContain("no schemas on routes");
+      expect(agentsMd).not.toContain("app.macro(");
+      expect(agentsMd).not.toContain("ctx.body`");
+      expect(agentsMd).not.toContain("app.onResponse((req");
+    }
   });
 
   test("supports --zod and --native validators with exact dependencies", async () => {
