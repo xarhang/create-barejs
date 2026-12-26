@@ -1,7 +1,7 @@
-#!/usr/bin/env bun
+#!/usr/bin/env node
 import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createInterface } from "node:readline/promises";
 
 type RuntimeTarget =
@@ -31,10 +31,15 @@ const VALID_VALIDATORS: readonly ValidatorTarget[] = ["typebox", "zod", "native"
 
 const EDGE_RUNTIMES = new Set<RuntimeTarget>(["edge", "cloudflare-pages", "netlify"]);
 
+/** BareJS does not use uWebSockets.js older than 20.70. It is not on npm, so the version is written here. */
+const UWS_VERSION = "v20.72.0";
+
 interface CliOptions {
   projectName?: string;
   runtime?: RuntimeTarget;
   validator: ValidatorTarget;
+  /** The validator was named on the command line. */
+  validatorChosen: boolean;
   devtools: boolean;
   mcp: boolean;
   metrics: boolean;
@@ -64,27 +69,64 @@ async function resolveLatestVersion(pkg: string, fallback = "latest"): Promise<s
   return fallback;
 }
 
+/** Deno installs no version that is younger than this (`minimumDependencyAge`, 24 hours by default). */
+const DENO_MINIMUM_AGE_MS = 24 * 60 * 60 * 1000;
+
+const compareVersions = (a: string, b: string): number => {
+  const [x, y] = [a.split(".").map(Number), b.split(".").map(Number)];
+  return x[0]! - y[0]! || x[1]! - y[1]! || x[2]! - y[2]!;
+};
+
+/** The newest version that Deno accepts today. A range from a release of the last day would match nothing. */
+async function resolveVersionForDeno(pkg: string, fallback = "latest"): Promise<string> {
+  try {
+    const res = await fetch(`https://registry.npmjs.org/${pkg.replace("/", "%2f")}`, {
+      signal: AbortSignal.timeout(15_000),
+      headers: { accept: "application/json" }
+    });
+    if (!res.ok) return fallback;
+    const data = (await res.json()) as {
+      "dist-tags": { latest: string };
+      time: Record<string, string>;
+      versions: Record<string, { deprecated?: string }>;
+    };
+    // An hour more, for clocks that differ
+    const newest = Date.now() - DENO_MINIMUM_AGE_MS - 60 * 60 * 1000;
+    const old = Object.keys(data.versions)
+      .filter((v) => /^\d+\.\d+\.\d+$/.test(v) && !data.versions[v]!.deprecated && Date.parse(data.time[v]!) < newest)
+      .filter((v) => compareVersions(v, data["dist-tags"].latest) <= 0)
+      .sort(compareVersions);
+    return old.length > 0 ? `^${old.at(-1)}` : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+const isBunInstalled = (): boolean =>
+  "Bun" in globalThis || spawnSync("bun", ["--version"], { stdio: "ignore", shell: process.platform === "win32" }).status === 0;
+
 function printHelp() {
   console.log(`
 🚀 create-barejs — Official Multi-Runtime & Serverless Starter for BareJS
 
 Usage:
   bun create barejs <project-name> [options]
+  npm create barejs@latest <project-name> -- [options]
 
 Runtime Targets (8):
-  -r, --runtime <target>      bun (default) | node | node-uws | deno | edge |
+  --runtime <target>          bun (default) | node | node-uws | deno | edge |
                               aws-lambda | cloudflare-pages | netlify
   --bun                       Shortcut for --runtime bun
   --node                      Shortcut for --runtime node (Node.js >= 20)
-  --node-uws, --uws           Shortcut for --runtime node-uws (Node.js + uWebSockets.js)
+  --node-uws, --uws           Shortcut for --runtime node-uws (Node.js >= 22 + uWebSockets.js)
   --deno                      Shortcut for --runtime deno (Deno 2)
   --edge                      Shortcut for --runtime edge (Cloudflare Workers, zero-Node bundle)
   --aws-lambda, --lambda      Shortcut for --runtime aws-lambda (barejs/aws-lambda + esbuild)
   --cloudflare-pages, --cf-pages  Shortcut for --runtime cloudflare-pages (functions/[[path]].ts)
   --netlify                   Shortcut for --runtime netlify (netlify/functions/api.ts)
 
-Validator Options:
-  -v, --validator <engine>    typebox (default) | zod | native
+Validator Options (BareJS server & Lambda targets):
+  --validator <engine>        typebox (default) | zod | native
   --typebox                   Use TypeBox (@sinclair/typebox) [default]
   --zod                       Use Zod (zod)
   --native                    Use BareJS built-in zero-dep JSON Schema (native)
@@ -104,7 +146,7 @@ General Options:
 function parseArgs(argv: string[]): CliOptions {
   let projectName: string | undefined;
   let runtime: RuntimeTarget | undefined;
-  let validator: ValidatorTarget = "typebox";
+  let validator: ValidatorTarget | undefined;
   let devtools = false;
   let mcp = false;
   let metrics = false;
@@ -188,7 +230,7 @@ function parseArgs(argv: string[]): CliOptions {
     }
   }
 
-  return { projectName, runtime, validator, devtools, mcp, metrics, ai, noInstall, help };
+  return { projectName, runtime, validator: validator ?? "typebox", validatorChosen: validator !== undefined, devtools, mcp, metrics, ai, noInstall, help };
 }
 
 async function promptRuntime(): Promise<RuntimeTarget> {
@@ -199,7 +241,7 @@ async function promptRuntime(): Promise<RuntimeTarget> {
   console.log("\nSelect a target runtime / platform:");
   console.log("  1) Bun (Native Bun.serve + JIT route offloading) [default]");
   console.log("  2) Node.js (barejs/node — Node >= 20 native HTTP & RFC 6455 WS)");
-  console.log("  3) Node.js + uWebSockets.js (barejs/node with Tier 1 uWS fast-path)");
+  console.log("  3) Node.js + uWebSockets.js (barejs/node with Tier 1 uWS fast-path — Node >= 22)");
   console.log("  4) Deno (Deno.serve + native Deno.upgradeWebSocket)");
   console.log("  5) Edge / Cloudflare Workers (barejs/edge — zero-Node bundle + Wrangler)");
   console.log("  6) AWS Lambda (barejs/aws-lambda + esbuild bundle)");
@@ -750,6 +792,7 @@ function buildPackageJson(
       },
       devDependencies: {
         "@cloudflare/workers-types": versions.workersTypes,
+        "bun-types": "latest",
         wrangler: versions.wrangler,
         typescript: "^5.8.0"
       }
@@ -772,6 +815,7 @@ function buildPackageJson(
         barejs: versions.bare
       },
       devDependencies: {
+        "bun-types": "latest",
         typescript: "^5.8.0"
       }
     };
@@ -795,6 +839,7 @@ function buildPackageJson(
       devDependencies: {
         esbuild: versions.esbuild,
         "@types/node": "^22.0.0",
+        "bun-types": "latest",
         typescript: "^5.8.0"
       }
     };
@@ -806,7 +851,7 @@ function buildPackageJson(
       ...validatorDeps
     };
     if (runtime === "node-uws") {
-      dependencies["uWebSockets.js"] = "github:uNetworking/uWebSockets.js#v20.51.0";
+      dependencies["uWebSockets.js"] = `github:uNetworking/uWebSockets.js#${UWS_VERSION}`;
     }
     return {
       name: pkgName,
@@ -879,7 +924,7 @@ ${cmds}
 - Mount \`healthcheck()\` via \`app.use(healthcheck())\` (it returns a BarePlugin, not a route handler).
 - Use \`basicAuth({ user, pass })\`, not \`{ username, password }\`.
 - Use \`app.macro({ name: { beforeHandle?, resolve? } })\` (single object map), not 2-arg \`app.macro('name', ...)\`.
-- Use \`app.setNotFound(() => ({ status: 404, message: 'Not Found' }))\` (zero-argument handler on BareJS).
+- Use \`app.setNotFound((ctx) => ({ status: 404, message: 'Not Found' }))\`; the handler may also return a string or a \`Response\`.
 `;
 }
 
@@ -889,10 +934,11 @@ function buildDenoJson(
   typeboxVersion: string,
   zodVersion: string
 ) {
-  const bareSpecifier = bareVersion === "latest" ? "npm:barejs" : `npm:barejs@${bareVersion}`;
+  const bareName = bareVersion === "latest" ? "barejs" : `barejs@${bareVersion}`;
   const imports: Record<string, string> = {
-    barejs: bareSpecifier,
-    "barejs/": `${bareSpecifier}/`
+    barejs: `npm:${bareName}`,
+    // An import map only resolves a prefix with the slash after `npm:`
+    "barejs/": `npm:/${bareName}/`
   };
   if (validator === "typebox") {
     imports["@sinclair/typebox"] =
@@ -916,14 +962,14 @@ function buildDenoJson(
 }
 
 function buildTsConfig(runtime: RuntimeTarget) {
-  const isNodeLike = runtime === "node" || runtime === "node-uws" || runtime === "aws-lambda";
+  // Every test but those of the Node.js targets imports `bun:test`
   const types =
     runtime === "edge" || runtime === "cloudflare-pages"
-      ? ["@cloudflare/workers-types"]
-      : isNodeLike
+      ? ["@cloudflare/workers-types", "bun-types"]
+      : runtime === "node" || runtime === "node-uws"
       ? ["node"]
-      : runtime === "netlify"
-      ? []
+      : runtime === "aws-lambda"
+      ? ["node", "bun-types"]
       : ["bun-types"];
 
   return {
@@ -944,7 +990,7 @@ function buildTsConfig(runtime: RuntimeTarget) {
       noFallthroughCasesInSwitch: true,
       noUncheckedIndexedAccess: true,
       noImplicitOverride: true,
-      ...(types.length > 0 ? { types } : {})
+      types
     }
   };
 }
@@ -1004,8 +1050,17 @@ async function init() {
   const runtime: RuntimeTarget = parsed.runtime ?? (await promptRuntime());
   const isEdge = EDGE_RUNTIMES.has(runtime);
 
-  if (isEdge && (parsed.devtools || parsed.mcp || parsed.metrics)) {
-    console.log("ℹ️  Note: --devtools, --mcp, and --metrics target BareJS server/Lambda runtimes and are skipped on barejs/edge.");
+  if (isEdge) {
+    const skipped = [
+      parsed.ai && "--ai",
+      parsed.devtools && "--devtools",
+      parsed.mcp && "--mcp",
+      parsed.metrics && "--metrics",
+      parsed.validatorChosen && `--${parsed.validator}`
+    ].filter(Boolean);
+    if (skipped.length > 0) {
+      console.warn(`⚠️  Not used: ${skipped.join(", ")}. The ${runtime} template (barejs/edge) has no such option.`);
+    }
   }
 
   const needsTypebox = !isEdge && parsed.validator === "typebox";
@@ -1013,11 +1068,13 @@ async function init() {
   const needsCf = runtime === "edge" || runtime === "cloudflare-pages";
   const needsEsbuild = runtime === "aws-lambda";
 
+  const resolveVersion = runtime === "deno" ? resolveVersionForDeno : resolveLatestVersion;
+
   const [bareVersion, typeboxVersion, zodVersion, workersTypesVersion, wranglerVersion, esbuildVersion] =
     await Promise.all([
-      resolveLatestVersion("barejs", "latest"),
-      needsTypebox ? resolveLatestVersion("@sinclair/typebox", "latest") : Promise.resolve("latest"),
-      needsZod ? resolveLatestVersion("zod", "latest") : Promise.resolve("latest"),
+      resolveVersion("barejs"),
+      needsTypebox ? resolveVersion("@sinclair/typebox") : Promise.resolve("latest"),
+      needsZod ? resolveVersion("zod") : Promise.resolve("latest"),
       needsCf ? resolveLatestVersion("@cloudflare/workers-types", "latest") : Promise.resolve("latest"),
       needsCf ? resolveLatestVersion("wrangler", "latest") : Promise.resolve("latest"),
       needsEsbuild ? resolveLatestVersion("esbuild", "latest") : Promise.resolve("latest")
@@ -1076,9 +1133,11 @@ async function init() {
     await writeFile(join(root, "tsconfig.json"), JSON.stringify(tsConfig, null, 2) + "\n", "utf8");
   }
 
+  // `npm create` also runs on machines without Bun
+  const hasBun = isBunInstalled();
+
   // 4. Install dependencies unless --no-install or Deno
   if (!parsed.noInstall && runtime !== "deno") {
-    const hasBun = typeof (globalThis as any).Bun !== "undefined";
     const installer = runtime === "bun" && hasBun ? "bun" : "npm";
     console.log(`📦 Installing dependencies with ${installer}...`);
 
@@ -1117,6 +1176,10 @@ async function init() {
     if (parsed.ai) console.log(`✨ AI Stream:    POST http://localhost:3000/ai/chat (Vercel Data Stream v1)`);
     if (parsed.mcp || parsed.ai) console.log(`🤖 MCP Server:   http://localhost:3000/mcp`);
     if (parsed.metrics) console.log(`📊 Metrics:      http://localhost:3000/metrics`);
+  }
+  if (!hasBun && runtime !== "node" && runtime !== "node-uws" && runtime !== "deno") {
+    const needs = runtime === "bun" ? "This project runs" : `"npm test" and "npm run routes" run`;
+    console.warn(`⚠️  ${needs} on Bun, which is not installed: https://bun.sh`);
   }
   console.log(`🤖 AI Skill:     bunx skills add xarhang/bareJS\n`);
 }

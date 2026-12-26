@@ -27,6 +27,9 @@ bun create barejs my-netlify-app --netlify
 bun create barejs my-ai-api --bun --ai --metrics
 bun create barejs my-api --bun --zod --devtools --mcp --metrics
 bun create barejs my-zero-dep-api --bun --native
+
+# Without Bun (Node.js >= 20). The options come after `--`:
+npm create barejs@latest my-node-app -- --node
 ```
 
 Every scaffolded project includes `AGENTS.md` (AI coding-agent instructions pointing to `node_modules/barejs/llms.txt` & `SKILL.md`), a `routes` script across all 8 runtimes (prints registered routes & diagnostics without starting a server), and dev-mode 404 `hint` ("did you mean …") — requires `barejs@^0.3.6`.
@@ -36,10 +39,10 @@ Every scaffolded project includes `AGENTS.md` (AI coding-agent instructions poin
 ### Runtime / Serverless Targets (8)
 | Flag | Description |
 | :--- | :--- |
-| `-r, --runtime <target>` | `bun` (default), `node`, `node-uws`, `deno`, `edge`, `aws-lambda`, `cloudflare-pages`, `netlify` |
+| `--runtime <target>` | `bun` (default), `node`, `node-uws`, `deno`, `edge`, `aws-lambda`, `cloudflare-pages`, `netlify` |
 | `--bun` | Bun native (`Bun.serve({ routes })` + JIT) |
 | `--node` | Node.js `>= 20` (`barejs/node` native HTTP & RFC 6455 WS) |
-| `--node-uws`, `--uws` | Node.js + `uWebSockets.js` Tier 1 fast-path |
+| `--node-uws`, `--uws` | Node.js `>= 22` + `uWebSockets.js` Tier 1 fast-path |
 | `--deno` | Deno 2 (`Deno.serve({ port }, app.fetch)` + `deno.json` with `barejs/` subpath map & JSX) |
 | `--edge` | Cloudflare Workers (`barejs/edge` zero-Node + `wrangler.toml`) |
 | `--aws-lambda`, `--lambda` | AWS Lambda (`barejs/aws-lambda` + `esbuild` bundle script) |
@@ -49,7 +52,7 @@ Every scaffolded project includes `AGENTS.md` (AI coding-agent instructions poin
 ### Validator & Production Kit Options
 | Flag | Description |
 | :--- | :--- |
-| `-v, --validator <engine>` | `typebox` (default), `zod`, or `native` (zero extra deps) |
+| `--validator <engine>` | `typebox` (default), `zod`, or `native` (zero extra deps) |
 | `--typebox` / `--zod` / `--native` | Shortcuts for `--validator` |
 | `--ai` | AI-Native starter: `barejs/ai` (`aiDataStream` at `POST /ai/chat`) + `barejs/memory` (`createMemory`/`toMcpTools`) mounted on `barejs/mcp` (`/mcp`) |
 | `--devtools` | Mount `barejs/devtools` live inspector UI at `/__bare` (auto-disabled in production) |
@@ -57,6 +60,14 @@ Every scaffolded project includes `AGENTS.md` (AI coding-agent instructions poin
 | `--metrics` | Mount `barejs/metrics` Prometheus endpoint at `/metrics` |
 | `--no-install` | Scaffold project files without running package installation |
 | `-h, --help` | Display CLI help message |
+
+The validator options and `--ai`, `--devtools`, `--mcp` and `--metrics` are for the Bun, Node.js, Deno and AWS Lambda targets. The `edge`, `cloudflare-pages` and `netlify` templates do not use them, and the CLI says so.
+
+`-r` and `-v` also work, but not with `bun create`, which takes them for its own options.
+
+The tests of every target but Node.js and Deno run with `bun test`.
+
+Deno does not install versions younger than 24 hours, so a Deno project gets the newest BareJS that is older than that.
 
 ## What's Generated?
 

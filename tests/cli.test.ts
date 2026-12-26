@@ -19,7 +19,7 @@ function runCmd(cmd: string, args: string[], cwd: string): Promise<{ code: numbe
 
 const runCli = (args: string[], cwd: string) => runCmd("bun", [CLI_PATH, ...args], cwd);
 
-describe("create-barejs CLI (v1.6.0)", () => {
+describe("create-barejs CLI", () => {
   let tempDirs: string[] = [];
 
   async function makeTempDir() {
@@ -142,7 +142,7 @@ describe("create-barejs CLI (v1.6.0)", () => {
     expect(denoCode).toContain("Deno.serve({ port }, app.fetch);");
     const denoJson = JSON.parse(await readFile(join(cwd, "my-deno/deno.json"), "utf8"));
     expect(denoJson.compilerOptions.jsxImportSource).toBe("barejs");
-    expect(denoJson.imports["barejs/"]).toContain("npm:barejs");
+    expect(denoJson.imports["barejs/"]).toContain("npm:/barejs");
     expect(denoJson.tasks.test).toContain("deno test");
     expect(denoJson.tasks.routes).toContain("deno eval");
     expect(denoJson.tasks.routes).toContain("./index.ts");
@@ -150,6 +150,42 @@ describe("create-barejs CLI (v1.6.0)", () => {
     expect(denoAgents).toContain("https://xarhang.github.io/bareJS/llms.txt");
     expect(denoAgents).toContain("/xarhang/barejs");
     expect(denoAgents).toContain("deno task routes");
+  });
+
+  test("a Deno project only asks for versions that Deno accepts today", async () => {
+    const cwd = await makeTempDir();
+    expect((await runCli(["deno-age", "--deno"], cwd)).code).toBe(0);
+    const { imports } = JSON.parse(await readFile(join(cwd, "deno-age/deno.json"), "utf8"));
+    expect(imports["barejs/"]).toBe(imports.barejs.replace("npm:", "npm:/") + "/");
+    for (const name of ["barejs", "@sinclair/typebox"]) {
+      const version = imports[name].slice(`npm:${name}@^`.length);
+      const { time } = (await (await fetch(`https://registry.npmjs.org/${name.replace("/", "%2f")}`)).json()) as any;
+      expect(Date.now() - Date.parse(time[version])).toBeGreaterThan(24 * 60 * 60 * 1000);
+    }
+  });
+
+  test("says which options a template does not use", async () => {
+    const cwd = await makeTempDir();
+    for (const target of ["edge", "cloudflare-pages", "netlify"]) {
+      const res = await runCli([`all-${target}`, `--${target}`, "--ai", "--mcp", "--zod", "--no-install"], cwd);
+      expect(res.code).toBe(0);
+      expect(res.stderr).toContain("Not used: --ai, --mcp, --zod.");
+      const plain = await runCli([`plain-${target}`, `--${target}`, "--no-install"], cwd);
+      expect(plain.stderr).toBe("");
+    }
+  });
+
+  test("the published command runs on Node.js without Bun, and says when a project needs it", async () => {
+    const cwd = await makeTempDir();
+    const built = join(cwd, "cli.mjs");
+    expect((await runCmd("bun", ["build", CLI_PATH, "--target", "node", "--outfile", built], cwd)).code).toBe(0);
+    const node = Bun.which("node")!;
+    const withoutBun = (args: string[]) => runCmd("/usr/bin/env", [`PATH=${join(cwd, "empty")}`, node, built, ...args, "--no-install"], cwd);
+    const app = await withoutBun(["node-app", "--node"]);
+    expect([app.code, app.stderr]).toEqual([0, ""]);
+    const edge = await withoutBun(["edge-app", "--edge"]);
+    expect(edge.code).toBe(0);
+    expect(edge.stderr).toContain("on Bun, which is not installed");
   });
 
   test("scaffolds --ai starter with barejs/ai, barejs/memory, and MCP memory tools", async () => {
