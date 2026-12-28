@@ -107,9 +107,10 @@ describe("create-barejs CLI", () => {
     for (const target of ["edge", "cloudflare-pages", "netlify"]) {
       expect((await runCli([target, `--${target}`, "--no-install"], cwd)).code).toBe(0);
       const agentsMd = await readFile(join(cwd, target, "AGENTS.md"), "utf8");
-      expect(agentsMd).toContain("no schemas on routes");
+      expect(agentsMd).toContain("no `Type` or `Z` of its own");
+      expect(agentsMd).toContain("Read `ctx.body` when the route has a `body` schema");
+      expect(agentsMd).toContain("`app.use()` only covers routes that come after it");
       expect(agentsMd).not.toContain("app.macro(");
-      expect(agentsMd).not.toContain("ctx.body`");
       expect(agentsMd).not.toContain("app.onResponse((req");
     }
   });

@@ -902,20 +902,20 @@ function buildAgentsRules(runtime: RuntimeTarget): string {
     "- Return the reply: an object becomes JSON. With a status: `ctx.status(201).json(data)` (`ctx.json()` takes one argument).",
     ...(edge
       ? [
-          "- Import from `barejs/edge`. It has no schemas on routes, and no `listen()`, `ws()`, `rpc()`, `docs()`, `cron()`, `derive()` or `macro()`.",
-          "- Read the body with `await ctx.jsonBody()` and check it in the handler."
+          "- Import from `barejs/edge`. It has no `Type` or `Z` of its own (take them from `@sinclair/typebox` or `zod`), and no `listen()`, `ws()`, `rpc()`, `docs()`, `cron()`, `derive()` or `macro()`."
         ]
+      : []),
+    "- Order of a route: `app.post(path, middleware, middleware, { body, query, params, response }, handler)`. Middleware are separate arguments, not an array.",
+    "- Read `ctx.body` when the route has a `body` schema, else `await ctx.jsonBody()`.",
+    "- Set `stripUnknown: true` before you store `ctx.body`: TypeBox and JSON Schema keep unknown fields.",
+    "- Give a `response` schema to each route that returns a database row. It removes the fields that it does not name.",
+    ...(edge
+      ? []
       : [
-          "- Order of a route: `app.post(path, middleware, middleware, { body, query, params, response }, handler)`. Middleware are separate arguments, not an array.",
-          "- Read `ctx.body` when the route has a `body` schema, else `await ctx.jsonBody()`.",
-          "- Set `stripUnknown: true` before you store `ctx.body`: TypeBox and JSON Schema keep unknown fields.",
-          "- Give a `response` schema to each route that returns a database row. It removes the fields that it does not name.",
           "- `await next()` returns before the handler runs. Use `app.onResponse((req, res, durationMs) => ...)` or `ctx.defer(fn)` for work after it.",
           "- `app.macro({ name: { beforeHandle?, resolve? } })` takes one object, not `app.macro('name', ...)`."
         ]),
-    edge
-      ? "- `app.use()` covers every route of the app, also earlier ones. For a part of the paths: `app.group(prefix, ...middlewares, (g) => ...)`, not `app.use('/api/*', mw)`."
-      : "- `app.use()` only covers routes that come after it. For a part of the paths: `app.group(prefix, ...middlewares, (g) => ...)`, not `app.use('/api/*', mw)`.",
+    "- `app.use()` only covers routes that come after it. For a part of the paths: `app.group(prefix, ...middlewares, (g) => ...)`, not `app.use('/api/*', mw)`.",
     "- `healthcheck()` is a plugin: `app.use(healthcheck())`.",
     "- `basicAuth({ user, pass })`, not `{ username, password }`.",
     "- `app.setNotFound((ctx) => ({ status: 404, message: 'Not Found' }))`; the handler may also return a string or a `Response`."
