@@ -86,7 +86,15 @@ async function serves(cmd: string[], dir: string): Promise<void> {
   }
 }
 
+/** AGENTS.md sends an AI agent to these files instead of repeating the rules. */
+const hasSkill = async (skill: string, llms: string): Promise<void> => {
+  expect(await readFile(skill, "utf8")).toStartWith("---\nname: barejs\n");
+  expect(await readFile(llms, "utf8")).toContain("# BareJS");
+};
+
 const checks = async (dir: string): Promise<void> => {
+  const files = [...(await readFile(join(dir, "AGENTS.md"), "utf8")).matchAll(/`(node_modules\/[^`]+)`/g)].map((m) => join(dir, m[1]!));
+  await hasSkill(files[0]!, files[1]!);
   await run(["npm", "test"], dir);
   await run(["npm", "run", "typecheck"], dir);
   expect(await run(["npm", "run", "routes"], dir)).toContain("/users/:id{[0-9]+}");
@@ -122,6 +130,8 @@ describe("every template installs, passes its own checks and runs", () => {
   for (const validator of ["typebox", "zod"]) {
     test.concurrent(`deno, ${validator}`, async () => {
       const dir = await scaffold(`t-deno-${validator}`, "--deno", `--${validator}`, ...KITS);
+      const paths = (await run(["deno", "task", "skill"], dir)).split("\n").filter((line) => /^(?:\/|[A-Z]:\\)/.test(line));
+      await hasSkill(paths[0]!, paths[1]!);
       await run(["deno", "task", "test"], dir);
       await run(["deno", "check", "index.ts", "index.test.ts"], dir);
       expect(await run(["deno", "task", "routes"], dir)).toContain("/users/:id{[0-9]+}");

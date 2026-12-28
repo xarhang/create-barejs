@@ -32,7 +32,7 @@ bun create barejs my-zero-dep-api --bun --native
 npm create barejs@latest my-node-app -- --node
 ```
 
-Every scaffolded project includes `AGENTS.md` (AI coding-agent instructions pointing to `node_modules/barejs/llms.txt` & `SKILL.md`), a `routes` script across all 8 runtimes (prints registered routes & diagnostics without starting a server), and dev-mode 404 `hint` ("did you mean …") — requires `barejs@^0.3.6`.
+Every scaffolded project includes `AGENTS.md` (tells AI coding agents to read the skill and `llms.txt` that come with the installed `barejs`; on Deno, `deno task skill` prints where they are), a `routes` script across all 8 runtimes (prints registered routes & diagnostics without starting a server), and dev-mode 404 `hint` ("did you mean …") — requires `barejs@^0.3.6`.
 
 ## CLI Options
 
