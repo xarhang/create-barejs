@@ -97,20 +97,17 @@ describe("create-barejs CLI", () => {
     const agentsMd = await readFile(join(cwd, "my-bun-app/AGENTS.md"), "utf8");
     expect(agentsMd).toContain("node_modules/barejs/llms.txt");
     expect(agentsMd).toContain("node_modules/barejs/skills/barejs/SKILL.md");
-    expect(agentsMd).toContain("/xarhang/barejs");
     expect(agentsMd).toContain("bun run routes");
-    expect(agentsMd).toContain("stripUnknown: true");
+    expect(agentsMd).not.toContain("barejs/edge");
   });
 
-  test("AGENTS.md of the edge templates names only what barejs/edge has", async () => {
+  test("AGENTS.md of the edge templates points to barejs/edge", async () => {
     const cwd = await makeTempDir();
     for (const target of ["edge", "cloudflare-pages", "netlify"]) {
       expect((await runCli([target, `--${target}`, "--no-install"], cwd)).code).toBe(0);
       const agentsMd = await readFile(join(cwd, target, "AGENTS.md"), "utf8");
-      expect(agentsMd).toContain("no schemas on routes");
-      expect(agentsMd).not.toContain("app.macro(");
-      expect(agentsMd).not.toContain("ctx.body`");
-      expect(agentsMd).not.toContain("app.onResponse((req");
+      expect(agentsMd).toContain("node_modules/barejs/skills/barejs/SKILL.md");
+      expect(agentsMd).toContain("imports from `barejs/edge`, not from `barejs`");
     }
   });
 
@@ -161,7 +158,8 @@ describe("create-barejs CLI", () => {
     expect(denoJson.tasks.routes).toContain("./index.ts");
     const denoAgents = await readFile(join(cwd, "my-deno/AGENTS.md"), "utf8");
     expect(denoAgents).toContain("https://xarhang.github.io/bareJS/llms.txt");
-    expect(denoAgents).toContain("/xarhang/barejs");
+    expect(denoAgents).toContain("deno task skill");
+    expect(denoAgents).not.toContain("node_modules");
     expect(denoAgents).toContain("deno task routes");
   });
 

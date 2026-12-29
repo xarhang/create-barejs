@@ -896,39 +896,27 @@ function buildPackageJson(
   };
 }
 
-function buildAgentsRules(runtime: RuntimeTarget): string {
-  const edge = EDGE_RUNTIMES.has(runtime);
-  return [
-    "- Return the reply: an object becomes JSON. With a status: `ctx.status(201).json(data)` (`ctx.json()` takes one argument).",
-    ...(edge
-      ? [
-          "- Import from `barejs/edge`. It has no schemas on routes, and no `listen()`, `ws()`, `rpc()`, `docs()`, `cron()`, `derive()` or `macro()`.",
-          "- Read the body with `await ctx.jsonBody()` and check it in the handler."
-        ]
-      : [
-          "- Order of a route: `app.post(path, middleware, middleware, { body, query, params, response }, handler)`. Middleware are separate arguments, not an array.",
-          "- Read `ctx.body` when the route has a `body` schema, else `await ctx.jsonBody()`.",
-          "- Set `stripUnknown: true` before you store `ctx.body`: TypeBox and JSON Schema keep unknown fields.",
-          "- Give a `response` schema to each route that returns a database row. It removes the fields that it does not name.",
-          "- `await next()` returns before the handler runs. Use `app.onResponse((req, res, durationMs) => ...)` or `ctx.defer(fn)` for work after it.",
-          "- `app.macro({ name: { beforeHandle?, resolve? } })` takes one object, not `app.macro('name', ...)`."
-        ]),
-    edge
-      ? "- `app.use()` covers every route of the app, also earlier ones. For a part of the paths: `app.group(prefix, ...middlewares, (g) => ...)`, not `app.use('/api/*', mw)`."
-      : "- `app.use()` only covers routes that come after it. For a part of the paths: `app.group(prefix, ...middlewares, (g) => ...)`, not `app.use('/api/*', mw)`.",
-    "- `healthcheck()` is a plugin: `app.use(healthcheck())`.",
-    "- `basicAuth({ user, pass })`, not `{ username, password }`.",
-    "- `app.setNotFound((ctx) => ({ status: 404, message: 'Not Found' }))`; the handler may also return a string or a `Response`."
-  ].join("\n");
-}
-
+// The rules are in the skill that comes with `barejs`, so they fit the installed version and are not repeated here
 function buildAgentsMd(pkgName: string, runtime: RuntimeTarget): string {
-  const docsRef =
-    runtime === "deno"
-      ? "https://xarhang.github.io/bareJS/llms.txt (and https://xarhang.github.io/bareJS/llms-full.txt)"
-      : "`node_modules/barejs/llms.txt` and `node_modules/barejs/skills/barejs/SKILL.md`";
+  const isDeno = runtime === "deno";
+  const skill = isDeno
+    ? `Before you write or edit code, run \`deno task skill\`. It prints where two files of the installed version are:
+
+- \`SKILL.md\`: read it first. It has the rules, common mistakes, import paths and examples.
+- \`llms.txt\`: every option, default and error code. It is long, so search it.
+
+If the task does not work, read https://xarhang.github.io/bareJS/llms.txt. It is for the newest version.`
+    : `Before you write or edit code, read these files of the installed version:
+
+- \`node_modules/barejs/skills/barejs/SKILL.md\`: read it first. It has the rules, common mistakes, import paths and examples.
+- \`node_modules/barejs/llms.txt\`: every option, default and error code. It is long, so search it.
+
+If they are missing, install the packages first.`;
+  const edge = EDGE_RUNTIMES.has(runtime)
+    ? "\n\nThis project imports from `barejs/edge`, not from `barejs`. It is a smaller framework: the skill says what it does not have."
+    : "";
   const cmds =
-    runtime === "deno"
+    isDeno
       ? "- Inspect routes: `deno task routes`\n- Test: `deno task test`"
       : runtime === "bun"
       ? "- Inspect routes: `bun run routes`\n- Test: `bun test`\n- Typecheck: `bun run typecheck`"
@@ -937,15 +925,13 @@ function buildAgentsMd(pkgName: string, runtime: RuntimeTarget): string {
       : "- Inspect routes: `npm run routes`\n- Test: `npm test`\n- Typecheck: `npm run typecheck`";
   return `# AGENTS.md — ${pkgName}
 
-This project uses **BareJS** (runtime: \`${runtime}\`). Before writing or editing routes, read:
-- ${docsRef}
-- Context7 MCP library ID: \`/xarhang/barejs\` (https://context7.com/xarhang/barejs)
+This project uses **BareJS** (runtime: \`${runtime}\`). It looks like Hono, Elysia and Express, but differs in places, so do not write it from memory.
 
-## Verify Changes
+${skill}${edge}
+
+## Before you say it is done
+
 ${cmds}
-
-## Key BareJS Rules
-${buildAgentsRules(runtime)}
 `;
 }
 
@@ -976,6 +962,8 @@ function buildDenoJson(
       dev: "deno run --allow-net --allow-env --allow-read --watch index.ts",
       routes: "deno eval \"import { app } from './index.ts'; for (const r of app.listRoutes()) console.log(r.method.padEnd(7), r.path); for (const w of app.findRouteIssues()) console.warn('⚠', w)\"",
       start: "deno run --allow-net --allow-env --allow-read index.ts",
+      // Deno keeps packages in its cache, not in the project
+      skill: "deno eval \"import { fileURLToPath } from 'node:url'; for (const f of ['skills/barejs/SKILL.md', 'llms.txt']) console.log(fileURLToPath(new URL('../' + f, import.meta.resolve('barejs'))))\"",
       test: "deno test --allow-net --allow-env --allow-read"
     },
     imports
