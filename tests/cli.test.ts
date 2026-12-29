@@ -47,6 +47,7 @@ describe("create-barejs CLI", () => {
     expect(res.stdout).toContain("--devtools");
     expect(res.stdout).toContain("--mcp");
     expect(res.stdout).toContain("--metrics");
+    expect(res.stdout).toContain("--grpc");
   });
 
   test("rejects missing project name, invalid runtime/validator, or path traversal", async () => {
@@ -309,4 +310,65 @@ console.log("AI_E2E_OK");`
     expect(aiSmoke.code).toBe(0);
     expect(aiSmoke.stdout).toContain("AI_E2E_OK");
   }, 45000);
+
+  test("scaffolds --grpc for bun, node, and node-uws targets", async () => {
+    const cwd = await makeTempDir();
+    for (const target of ["bun", "node", "node-uws"] as const) {
+      const res = await runCli([`grpc-${target}`, `--${target}`, "--grpc", "--no-install"], cwd);
+      expect(res.code).toBe(0);
+      expect(res.stderr).toBe("");
+      expect(res.stdout).toContain("gRPC Server:  localhost:50051 (greeter.Greeter/SayHello)");
+
+      const code = await readFile(join(cwd, `grpc-${target}/index.ts`), "utf8");
+      expect(code).toContain('import { defineService, grpc, proto } from "barejs/grpc";');
+      expect(code).toContain('defineService("greeter.Greeter"');
+      expect(code).toContain(".use(grpc({ port: Number(process.env.GRPC_PORT ?? 50051), services: [greeter] }))");
+    }
+  });
+
+  test("warns and omits barejs/grpc when --grpc is passed with unsupported runtimes", async () => {
+    const cwd = await makeTempDir();
+    for (const target of ["edge", "cloudflare-pages", "netlify", "deno", "aws-lambda"] as const) {
+      const res = await runCli([`nogrpc-${target}`, `--${target}`, "--grpc", "--no-install"], cwd);
+      expect(res.code).toBe(0);
+      expect(res.stderr).toContain("Not used: --grpc.");
+      expect(res.stdout).not.toContain("gRPC Server:");
+
+      const entry =
+        target === "cloudflare-pages"
+          ? "functions/[[path]].ts"
+          : target === "netlify"
+          ? "netlify/functions/api.ts"
+          : "index.ts";
+      const code = await readFile(join(cwd, `nogrpc-${target}`, entry), "utf8");
+      expect(code).not.toContain("barejs/grpc");
+      expect(code).not.toContain("greeter.Greeter");
+    }
+  });
+
+  test("E2E: scaffolds Bun app with --grpc, installs barejs@latest, passes bun test, tsc --noEmit, and imports greeter", async () => {
+    const cwd = await makeTempDir();
+    const res = await runCli(["e2e-grpc", "--bun", "--grpc"], cwd);
+    expect(res.code).toBe(0);
+
+    const appDir = join(cwd, "e2e-grpc");
+    expect((await runCmd("bun", ["test"], appDir)).code).toBe(0);
+    expect((await runCmd("./node_modules/.bin/tsc", ["--noEmit"], appDir)).code).toBe(0);
+
+    const smoke = await runCmd(
+      "bun",
+      [
+        "-e",
+        `import { app, greeter } from "./index.ts";
+const out = await greeter.methods.SayHello.handler({ name: "BareJS" });
+if (out.message !== "Hello, BareJS!") throw new Error("bad reply: " + JSON.stringify(out));
+const health = await app.request("/health");
+if (health.status !== 200) throw new Error("health status " + health.status);
+console.log("GRPC_E2E_OK");`
+      ],
+      appDir
+    );
+    expect(smoke.code).toBe(0);
+    expect(smoke.stdout).toContain("GRPC_E2E_OK");
+  }, 60000);
 });

@@ -58,10 +58,11 @@ Every scaffolded project includes `AGENTS.md` (tells AI coding agents to read th
 | `--devtools` | Mount `barejs/devtools` live inspector UI at `/__bare` (auto-disabled in production) |
 | `--mcp` | Mount `barejs/mcp` Streamable HTTP MCP server at `/mcp` (auto-discovers routes) |
 | `--metrics` | Mount `barejs/metrics` Prometheus endpoint at `/metrics` |
+| `--grpc` | Add `barejs/grpc` starter service (`greeter.Greeter/SayHello` on `GRPC_PORT`, default `50051`) — Bun, Node.js, and `node-uws` only |
 | `--no-install` | Scaffold project files without running package installation |
 | `-h, --help` | Display CLI help message |
 
-The validator options and `--ai`, `--devtools`, `--mcp` and `--metrics` are for the Bun, Node.js, Deno and AWS Lambda targets. The `edge`, `cloudflare-pages` and `netlify` templates do not use them, and the CLI says so.
+The validator options and `--ai`, `--devtools`, `--mcp` and `--metrics` are for the Bun, Node.js, Deno and AWS Lambda targets. `--grpc` is for Bun, Node.js, and `node-uws` only. The `edge`, `cloudflare-pages` and `netlify` templates do not use them, and the CLI says so (it also warns when `--grpc` is passed with `deno` or `aws-lambda`).
 
 `-r` and `-v` also work, but not with `bun create`, which takes them for its own options.
 

@@ -30,6 +30,7 @@ const VALID_RUNTIMES: readonly RuntimeTarget[] = [
 const VALID_VALIDATORS: readonly ValidatorTarget[] = ["typebox", "zod", "native"];
 
 const EDGE_RUNTIMES = new Set<RuntimeTarget>(["edge", "cloudflare-pages", "netlify"]);
+const GRPC_RUNTIMES = new Set<RuntimeTarget>(["bun", "node", "node-uws"]);
 
 /** BareJS does not use uWebSockets.js older than 20.70. It is not on npm, so the version is written here. */
 const UWS_VERSION = "v20.72.0";
@@ -44,6 +45,7 @@ interface CliOptions {
   mcp: boolean;
   metrics: boolean;
   ai: boolean;
+  grpc: boolean;
   noInstall: boolean;
   help: boolean;
 }
@@ -136,6 +138,7 @@ Production & AI-Native Kit Subpaths (BareJS server & Lambda targets):
   --mcp                       Mount barejs/mcp Streamable HTTP MCP server at /mcp
   --metrics                   Mount barejs/metrics Prometheus endpoint at /metrics
   --ai                        Add AI-Native kit (barejs/ai Data Stream v1 + barejs/memory + MCP tools)
+  --grpc                      Mount barejs/grpc starter gRPC service on :50051 (Bun 1.5+ / Node.js >= 20)
 
 General Options:
   --no-install                Skip automatic dependency installation
@@ -151,6 +154,7 @@ function parseArgs(argv: string[]): CliOptions {
   let mcp = false;
   let metrics = false;
   let ai = false;
+  let grpc = false;
   let noInstall = false;
   let help = false;
 
@@ -192,6 +196,8 @@ function parseArgs(argv: string[]): CliOptions {
       metrics = true;
     } else if (arg === "--ai") {
       ai = true;
+    } else if (arg === "--grpc") {
+      grpc = true;
     } else if (arg === "-r" || arg === "--runtime") {
       const val = argv[++i]?.trim().toLowerCase() as RuntimeTarget | undefined;
       if (!val || !VALID_RUNTIMES.includes(val)) {
@@ -230,7 +236,7 @@ function parseArgs(argv: string[]): CliOptions {
     }
   }
 
-  return { projectName, runtime, validator: validator ?? "typebox", validatorChosen: validator !== undefined, devtools, mcp, metrics, ai, noInstall, help };
+  return { projectName, runtime, validator: validator ?? "typebox", validatorChosen: validator !== undefined, devtools, mcp, metrics, ai, grpc, noInstall, help };
 }
 
 async function promptRuntime(): Promise<RuntimeTarget> {
@@ -456,12 +462,13 @@ function buildSchemaSnippets(validator: ValidatorTarget) {
 function buildServerStarterCode(
   pkgName: string,
   runtime: "bun" | "node" | "node-uws" | "deno" | "aws-lambda",
-  opts: Pick<CliOptions, "validator" | "devtools" | "mcp" | "metrics" | "ai">
+  opts: Pick<CliOptions, "validator" | "devtools" | "mcp" | "metrics" | "ai" | "grpc">
 ): string {
   const isNode = runtime === "node" || runtime === "node-uws";
   const isUws = runtime === "node-uws";
   const isDeno = runtime === "deno";
   const isLambda = runtime === "aws-lambda";
+  const useGrpc = opts.grpc && GRPC_RUNTIMES.has(runtime);
 
   const importPkg = isNode ? "barejs/node" : "barejs";
   const schemas = buildSchemaSnippets(opts.validator);
@@ -480,6 +487,9 @@ function buildServerStarterCode(
     extraImports.push(`import { aiDataStream } from "barejs/ai";`);
     extraImports.push(`import { createMemory, toMcpTools } from "barejs/memory";`);
   }
+  if (useGrpc) {
+    extraImports.push(`import { defineService, grpc, proto } from "barejs/grpc";`);
+  }
 
   const preRoutePlugins: string[] = [
     `securityHeaders()`,
@@ -491,6 +501,9 @@ function buildServerStarterCode(
   if (opts.metrics) preRoutePlugins.push(`metrics("/metrics")`);
 
   const aiSetup = opts.ai ? `export const memory = createMemory();\n\n` : "";
+  const grpcSetup = useGrpc
+    ? `const HelloRequest = proto.message({ name: proto.string(1) }, "HelloRequest");\nconst HelloReply = proto.message({ message: proto.string(1) }, "HelloReply");\nexport const greeter = defineService("greeter.Greeter", {\n  SayHello: {\n    request: HelloRequest,\n    response: HelloReply,\n    handler: (req: { name?: string }) => ({ message: \`Hello, \${req.name || "world"}!\` })\n  }\n});\n\n`
+    : "";
   const aiRoute = opts.ai
     ? `\n  .post("/ai/chat", async (ctx) => {\n    const payload = (await ctx.jsonBody().catch(() => ({}))) as { prompt?: string };\n    const prompt = String(payload?.prompt ?? "Hello from BareJS AI!");\n    return aiDataStream((emit) => {\n      emit.text(\`Echo: \${prompt}\`);\n      emit.finish({ finishReason: "stop" });\n    });\n  })`
     : "";
@@ -499,6 +512,9 @@ function buildServerStarterCode(
     ? `\n  // Mount MCP after routes with tenant-isolated Agent Memory tools (barejs/memory)\n  .use(\n    mcp({\n      path: "/mcp",\n      name: ${JSON.stringify(`${pkgName}-mcp`)},\n      tools: toMcpTools(memory, (ctx) => ({\n        tenantId: ctx.req.headers.get("x-tenant") ?? "default",\n        userId: ctx.req.headers.get("x-user") ?? "anonymous"\n      }))\n    })\n  )`
     : opts.mcp
     ? `\n  // Mount MCP after routes so it auto-discovers every registered endpoint\n  .use(mcp({ path: "/mcp", name: ${JSON.stringify(`${pkgName}-mcp`)} }))`
+    : "";
+  const postRouteGrpc = useGrpc
+    ? `\n  // Mount zero-dep gRPC server on its own HTTP/2 port (starts on app.listen())\n  .use(grpc({ port: Number(process.env.GRPC_PORT ?? 50051), services: [greeter] }))`
     : "";
 
   let entryBlock = "";
@@ -530,7 +546,7 @@ function buildServerStarterCode(
 
   return `import { BareJS${schemas.coreImport}, cors, tracing, healthcheck, securityHeaders } from "${importPkg}";
 ${extraImports.length ? extraImports.join("\n") + "\n" : ""}
-${aiSetup}export const app = new BareJS()
+${aiSetup}${grpcSetup}export const app = new BareJS()
   .useLog({ format: "json" })
   .use(
     ${preRoutePlugins.join(",\n    ")}
@@ -593,7 +609,7 @@ ${aiSetup}export const app = new BareJS()
         internal_secret: "stripped-by-response-schema"
       };
     }
-  )${aiRoute}${postRouteMcp};
+  )${aiRoute}${postRouteMcp}${postRouteGrpc};
 
 export type App = typeof app;
 
@@ -1065,11 +1081,14 @@ async function init() {
       parsed.devtools && "--devtools",
       parsed.mcp && "--mcp",
       parsed.metrics && "--metrics",
+      parsed.grpc && "--grpc",
       parsed.validatorChosen && `--${parsed.validator}`
     ].filter(Boolean);
     if (skipped.length > 0) {
       console.warn(`⚠️  Not used: ${skipped.join(", ")}. The ${runtime} template (barejs/edge) has no such option.`);
     }
+  } else if (parsed.grpc && !GRPC_RUNTIMES.has(runtime)) {
+    console.warn(`⚠️  Not used: --grpc. The ${runtime} template does not enable barejs/grpc.`);
   }
 
   const needsTypebox = !isEdge && parsed.validator === "typebox";
@@ -1116,7 +1135,8 @@ async function init() {
       devtools: parsed.devtools,
       mcp: parsed.mcp,
       metrics: parsed.metrics,
-      ai: parsed.ai
+      ai: parsed.ai,
+      grpc: parsed.grpc
     });
     await writeFile(join(root, "index.ts"), serverCode, "utf8");
   }
@@ -1185,6 +1205,7 @@ async function init() {
     if (parsed.ai) console.log(`✨ AI Stream:    POST http://localhost:3000/ai/chat (Vercel Data Stream v1)`);
     if (parsed.mcp || parsed.ai) console.log(`🤖 MCP Server:   http://localhost:3000/mcp`);
     if (parsed.metrics) console.log(`📊 Metrics:      http://localhost:3000/metrics`);
+    if (parsed.grpc && GRPC_RUNTIMES.has(runtime)) console.log(`⚡ gRPC Server:  localhost:50051 (greeter.Greeter/SayHello)`);
   }
   if (!hasBun && runtime !== "node" && runtime !== "node-uws" && runtime !== "deno") {
     const needs = runtime === "bun" ? "This project runs" : `"npm test" and "npm run routes" run`;
